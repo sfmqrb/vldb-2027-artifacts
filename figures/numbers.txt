@@ -15,8 +15,10 @@ Figure 4               deep       4                2.62               2.46      
 Figure 4             spacev       4               12.13              11.95                  7.94                 8.06                          17.01                          9.44                          0                                   1
 
 Share of the exploration phase in the cost (plots/phases.py)
-Figures 3 and 4, recall 90%: median 85%, minimum 62%, 491 points
-Figures 3 and 4, recall 99%: median 97%, minimum 84%, 491 points
+Figures 3 and 4, recall 90%: median 85%, 491 points
+Figures 3 and 4, recall 95%: median 91%, 491 points
+Figures 3 and 4, recall 97.5%: median 95%, 491 points
+Figures 3 and 4, recall 99%: median 97%, 491 points
 
 Figure 7, and the LID column of Table 2 (plots/fig07_lid.py)
 sift      19.5
