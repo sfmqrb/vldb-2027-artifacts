@@ -1,0 +1,454 @@
+diff --git a/hnswlib/hnswalg.h b/hnswlib/hnswalg.h
+index f516df5..8df1272 100644
+--- a/hnswlib/hnswalg.h
++++ b/hnswlib/hnswalg.h
+@@ -14,6 +14,29 @@ namespace hnswlib {
+ typedef unsigned int tableint;
+ typedef unsigned int linklistsizeint;
+ 
++// The exploration phase starts with the first expansion on layer 0 that gets no closer to the query.
++struct PhaseStats {
++    size_t navigation = 0, exploration = 0;
++    float entry_dist = 0, boundary_dist = 0;
++    bool keep_dists = false;
++    std::vector<float> explore_dists;
++};
++
++// The distance computations of the current thread that are not yet in metric_distance_computations.
++// A thread adds them once per point or query, since a counter that every thread writes to slows all of them down.
++inline size_t &pending_distance_computations() {
++    static thread_local size_t pending = 0;
++    return pending;
++}
++
++struct DistanceCount {  // adds them to the total when the insertion or the search that holds it ends
++    std::atomic<long> &total;
++    ~DistanceCount() {
++        total += pending_distance_computations();
++        pending_distance_computations() = 0;
++    }
++};
++
+ template<typename dist_t>
+ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+  public:
+@@ -233,7 +256,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+ 
+         dist_t lowerBound;
+         if (!isMarkedDeleted(ep_id)) {
+-            dist_t dist = fstdistfunc_(data_point, getDataByInternalId(ep_id), dist_func_param_);
++            dist_t dist = fstdistfunc_(data_point, getDataByInternalId(ep_id), dist_func_param_); pending_distance_computations()++;
+             top_candidates.emplace(dist, ep_id);
+             lowerBound = dist;
+             candidateSet.emplace(-dist, ep_id);
+@@ -281,7 +304,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                 visited_array[candidate_id] = visited_array_tag;
+                 char *currObj1 = (getDataByInternalId(candidate_id));
+ 
+-                dist_t dist1 = fstdistfunc_(data_point, currObj1, dist_func_param_);
++                dist_t dist1 = fstdistfunc_(data_point, currObj1, dist_func_param_); pending_distance_computations()++;
+                 if (top_candidates.size() < ef_construction_ || lowerBound > dist1) {
+                     candidateSet.emplace(-dist1, candidate_id);
+ #ifdef USE_SSE
+@@ -313,7 +336,8 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+         const void *data_point,
+         size_t ef,
+         BaseFilterFunctor* isIdAllowed = nullptr,
+-        BaseSearchStopCondition<dist_t>* stop_condition = nullptr) const {
++        BaseSearchStopCondition<dist_t>* stop_condition = nullptr,
++        PhaseStats* phase = nullptr) const {
+         VisitedList *vl = visited_list_pool_->getFreeVisitedList();
+         vl_type *visited_array = vl->mass;
+         vl_type visited_array_tag = vl->curV;
+@@ -325,7 +349,8 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+         if (bare_bone_search || 
+             (!isMarkedDeleted(ep_id) && ((!isIdAllowed) || (*isIdAllowed)(getExternalLabel(ep_id))))) {
+             char* ep_data = getDataByInternalId(ep_id);
+-            dist_t dist = fstdistfunc_(data_point, ep_data, dist_func_param_);
++            dist_t dist = fstdistfunc_(data_point, ep_data, dist_func_param_); pending_distance_computations()++;
++            if (phase) phase->navigation++;
+             lowerBound = dist;
+             top_candidates.emplace(dist, ep_id);
+             if (!bare_bone_search && stop_condition) {
+@@ -339,6 +364,10 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+ 
+         visited_array[ep_id] = visited_array_tag;
+ 
++        dist_t best = lowerBound;
++        bool exploring = false;
++        if (phase) phase->boundary_dist = best;
++
+         while (!candidate_set.empty()) {
+             std::pair<dist_t, tableint> current_node_pair = candidate_set.top();
+             dist_t candidate_dist = -current_node_pair.first;
+@@ -362,9 +391,10 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+             int *data = (int *) get_linklist0(current_node_id);
+             size_t size = getListCount((linklistsizeint*)data);
+ //                bool cur_node_deleted = isMarkedDeleted(current_node_id);
++            bool improved = false;
++            size_t computed = 0;
+             if (collect_metrics) {
+                 metric_hops++;
+-                metric_distance_computations+=size;
+             }
+ 
+ #ifdef USE_SSE
+@@ -386,7 +416,12 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                     visited_array[candidate_id] = visited_array_tag;
+ 
+                     char *currObj1 = (getDataByInternalId(candidate_id));
+-                    dist_t dist = fstdistfunc_(data_point, currObj1, dist_func_param_);
++                    dist_t dist = fstdistfunc_(data_point, currObj1, dist_func_param_); pending_distance_computations()++;
++                    if (phase) {
++                        computed++;
++                        if (phase->keep_dists) phase->explore_dists.push_back(dist);
++                        if (dist < best) { best = dist; improved = true; }
++                    }
+ 
+                     bool flag_consider_candidate;
+                     if (!bare_bone_search && stop_condition) {
+@@ -433,6 +468,12 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                     }
+                 }
+             }
++            if (!improved) exploring = true;
++            if (phase) (exploring ? phase->exploration : phase->navigation) += computed;
++            if (phase && !exploring) {
++                phase->boundary_dist = best;
++                phase->explore_dists.clear();
++            }
+         }
+ 
+         visited_list_pool_->releaseVisitedList(vl);
+@@ -466,7 +507,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                 dist_t curdist =
+                         fstdistfunc_(getDataByInternalId(second_pair.second),
+                                         getDataByInternalId(curent_pair.second),
+-                                        dist_func_param_);
++                                        dist_func_param_); pending_distance_computations()++;
+                 if (curdist < dist_to_query) {
+                     good = false;
+                     break;
+@@ -589,7 +630,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                 } else {
+                     // finding the "weakest" element to replace it with the new one
+                     dist_t d_max = fstdistfunc_(getDataByInternalId(cur_c), getDataByInternalId(selectedNeighbors[idx]),
+-                                                dist_func_param_);
++                                                dist_func_param_); pending_distance_computations()++;
+                     // Heuristic:
+                     std::priority_queue<std::pair<dist_t, tableint>, std::vector<std::pair<dist_t, tableint>>, CompareByFirst> candidates;
+                     candidates.emplace(d_max, cur_c);
+@@ -597,7 +638,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                     for (size_t j = 0; j < sz_link_list_other; j++) {
+                         candidates.emplace(
+                                 fstdistfunc_(getDataByInternalId(data[j]), getDataByInternalId(selectedNeighbors[idx]),
+-                                                dist_func_param_), data[j]);
++                                                dist_func_param_), data[j]); pending_distance_computations()++;
+                     }
+ 
+                     getNeighborsByHeuristic2(candidates, Mcurmax);
+@@ -951,6 +992,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+     * If replacement of deleted elements is enabled: replaces previously deleted point if any, updating it with new point
+     */
+     void addPoint(const void *data_point, labeltype label, bool replace_deleted = false) {
++        DistanceCount add_pending{metric_distance_computations};
+         if ((allow_replace_deleted_ == false) && (replace_deleted == true)) {
+             throw std::runtime_error("Replacement of deleted elements is disabled in constructor");
+         }
+@@ -1037,7 +1079,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                     if (cand == neigh)
+                         continue;
+ 
+-                    dist_t distance = fstdistfunc_(getDataByInternalId(neigh), getDataByInternalId(cand), dist_func_param_);
++                    dist_t distance = fstdistfunc_(getDataByInternalId(neigh), getDataByInternalId(cand), dist_func_param_); pending_distance_computations()++;
+                     if (candidates.size() < elementsToKeep) {
+                         candidates.emplace(distance, cand);
+                     } else {
+@@ -1078,7 +1120,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+         int maxLevel) {
+         tableint currObj = entryPointInternalId;
+         if (dataPointLevel < maxLevel) {
+-            dist_t curdist = fstdistfunc_(dataPoint, getDataByInternalId(currObj), dist_func_param_);
++            dist_t curdist = fstdistfunc_(dataPoint, getDataByInternalId(currObj), dist_func_param_); pending_distance_computations()++;
+             for (int level = maxLevel; level > dataPointLevel; level--) {
+                 bool changed = true;
+                 while (changed) {
+@@ -1096,7 +1138,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                         _mm_prefetch(getDataByInternalId(*(datal + i + 1)), _MM_HINT_T0);
+ #endif
+                         tableint cand = datal[i];
+-                        dist_t d = fstdistfunc_(dataPoint, getDataByInternalId(cand), dist_func_param_);
++                        dist_t d = fstdistfunc_(dataPoint, getDataByInternalId(cand), dist_func_param_); pending_distance_computations()++;
+                         if (d < curdist) {
+                             curdist = d;
+                             currObj = cand;
+@@ -1127,7 +1169,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+             if (filteredTopCandidates.size() > 0) {
+                 bool epDeleted = isMarkedDeleted(entryPointInternalId);
+                 if (epDeleted) {
+-                    filteredTopCandidates.emplace(fstdistfunc_(dataPoint, getDataByInternalId(entryPointInternalId), dist_func_param_), entryPointInternalId);
++                    filteredTopCandidates.emplace(fstdistfunc_(dataPoint, getDataByInternalId(entryPointInternalId), dist_func_param_), entryPointInternalId); pending_distance_computations()++;
+                     if (filteredTopCandidates.size() > ef_construction_)
+                         filteredTopCandidates.pop();
+                 }
+@@ -1211,7 +1253,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+ 
+         if ((signed)currObj != -1) {
+             if (curlevel < maxlevelcopy) {
+-                dist_t curdist = fstdistfunc_(data_point, getDataByInternalId(currObj), dist_func_param_);
++                dist_t curdist = fstdistfunc_(data_point, getDataByInternalId(currObj), dist_func_param_); pending_distance_computations()++;
+                 for (int level = maxlevelcopy; level > curlevel; level--) {
+                     bool changed = true;
+                     while (changed) {
+@@ -1226,7 +1268,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                             tableint cand = datal[i];
+                             if (cand < 0 || cand > max_elements_)
+                                 throw std::runtime_error("cand error");
+-                            dist_t d = fstdistfunc_(data_point, getDataByInternalId(cand), dist_func_param_);
++                            dist_t d = fstdistfunc_(data_point, getDataByInternalId(cand), dist_func_param_); pending_distance_computations()++;
+                             if (d < curdist) {
+                                 curdist = d;
+                                 currObj = cand;
+@@ -1245,7 +1287,7 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                 std::priority_queue<std::pair<dist_t, tableint>, std::vector<std::pair<dist_t, tableint>>, CompareByFirst> top_candidates = searchBaseLayer(
+                         currObj, data_point, level);
+                 if (epDeleted) {
+-                    top_candidates.emplace(fstdistfunc_(data_point, getDataByInternalId(enterpoint_copy), dist_func_param_), enterpoint_copy);
++                    top_candidates.emplace(fstdistfunc_(data_point, getDataByInternalId(enterpoint_copy), dist_func_param_), enterpoint_copy); pending_distance_computations()++;
+                     if (top_candidates.size() > ef_construction_)
+                         top_candidates.pop();
+                 }
+@@ -1268,11 +1310,21 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+ 
+     std::priority_queue<std::pair<dist_t, labeltype >>
+     searchKnn(const void *query_data, size_t k, BaseFilterFunctor* isIdAllowed = nullptr) const {
++        return searchKnnPhase(query_data, k, isIdAllowed, nullptr);
++    }
++
++    std::priority_queue<std::pair<dist_t, labeltype >>
++    searchKnnPhase(const void *query_data, size_t k, BaseFilterFunctor* isIdAllowed, PhaseStats* phase) const {
++        DistanceCount add_pending{metric_distance_computations};
+         std::priority_queue<std::pair<dist_t, labeltype >> result;
+         if (cur_element_count == 0) return result;
+ 
+         tableint currObj = enterpoint_node_;
+-        dist_t curdist = fstdistfunc_(query_data, getDataByInternalId(enterpoint_node_), dist_func_param_);
++        dist_t curdist = fstdistfunc_(query_data, getDataByInternalId(enterpoint_node_), dist_func_param_); pending_distance_computations()++;
++        if (phase) {
++            phase->navigation++;
++            phase->entry_dist = curdist;
++        }
+ 
+         for (int level = maxlevel_; level > 0; level--) {
+             bool changed = true;
+@@ -1283,14 +1335,14 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                 data = (unsigned int *) get_linklist(currObj, level);
+                 int size = getListCount(data);
+                 metric_hops++;
+-                metric_distance_computations+=size;
+ 
+                 tableint *datal = (tableint *) (data + 1);
+                 for (int i = 0; i < size; i++) {
+                     tableint cand = datal[i];
+                     if (cand < 0 || cand > max_elements_)
+                         throw std::runtime_error("cand error");
+-                    dist_t d = fstdistfunc_(query_data, getDataByInternalId(cand), dist_func_param_);
++                    dist_t d = fstdistfunc_(query_data, getDataByInternalId(cand), dist_func_param_); pending_distance_computations()++;
++                    if (phase) phase->navigation++;
+ 
+                     if (d < curdist) {
+                         curdist = d;
+@@ -1305,10 +1357,10 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+         bool bare_bone_search = !num_deleted_ && !isIdAllowed;
+         if (bare_bone_search) {
+             top_candidates = searchBaseLayerST<true>(
+-                    currObj, query_data, std::max(ef_, k), isIdAllowed);
++                    currObj, query_data, std::max(ef_, k), isIdAllowed, nullptr, phase);
+         } else {
+             top_candidates = searchBaseLayerST<false>(
+-                    currObj, query_data, std::max(ef_, k), isIdAllowed);
++                    currObj, query_data, std::max(ef_, k), isIdAllowed, nullptr, phase);
+         }
+ 
+         while (top_candidates.size() > k) {
+@@ -1328,11 +1380,12 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+         const void *query_data,
+         BaseSearchStopCondition<dist_t>& stop_condition,
+         BaseFilterFunctor* isIdAllowed = nullptr) const {
++        DistanceCount add_pending{metric_distance_computations};
+         std::vector<std::pair<dist_t, labeltype >> result;
+         if (cur_element_count == 0) return result;
+ 
+         tableint currObj = enterpoint_node_;
+-        dist_t curdist = fstdistfunc_(query_data, getDataByInternalId(enterpoint_node_), dist_func_param_);
++        dist_t curdist = fstdistfunc_(query_data, getDataByInternalId(enterpoint_node_), dist_func_param_); pending_distance_computations()++;
+ 
+         for (int level = maxlevel_; level > 0; level--) {
+             bool changed = true;
+@@ -1343,14 +1396,13 @@ class HierarchicalNSW : public AlgorithmInterface<dist_t> {
+                 data = (unsigned int *) get_linklist(currObj, level);
+                 int size = getListCount(data);
+                 metric_hops++;
+-                metric_distance_computations+=size;
+ 
+                 tableint *datal = (tableint *) (data + 1);
+                 for (int i = 0; i < size; i++) {
+                     tableint cand = datal[i];
+                     if (cand < 0 || cand > max_elements_)
+                         throw std::runtime_error("cand error");
+-                    dist_t d = fstdistfunc_(query_data, getDataByInternalId(cand), dist_func_param_);
++                    dist_t d = fstdistfunc_(query_data, getDataByInternalId(cand), dist_func_param_); pending_distance_computations()++;
+ 
+                     if (d < curdist) {
+                         curdist = d;
+diff --git a/python_bindings/bindings.cpp b/python_bindings/bindings.cpp
+index 56ce9be..65a4ec2 100644
+--- a/python_bindings/bindings.cpp
++++ b/python_bindings/bindings.cpp
+@@ -248,7 +248,7 @@ class Index {
+     }
+ 
+ 
+-    void addItems(py::object input, py::object ids_ = py::none(), int num_threads = -1, bool replace_deleted = false) {
++    long addItems(py::object input, py::object ids_ = py::none(), int num_threads = -1, bool replace_deleted = false) {
+         py::array_t < dist_t, py::array::c_style | py::array::forcecast > items(input);
+         auto buffer = items.request();
+         if (num_threads <= 0)
+@@ -267,6 +267,7 @@ class Index {
+ 
+         std::vector<size_t> ids = get_input_ids_and_check_shapes(ids_, rows);
+ 
++        long before = appr_alg->metric_distance_computations;
+         {
+             int start = 0;
+             if (!ep_added) {
+@@ -301,6 +302,7 @@ class Index {
+             }
+             cur_l += rows;
+         }
++        return appr_alg->metric_distance_computations - before;
+     }
+ 
+ 
+@@ -623,6 +625,8 @@ class Index {
+         if (num_threads <= 0)
+             num_threads = num_threads_default;
+ 
++        long before = appr_alg->metric_distance_computations;
++        std::atomic<size_t> navigation(0), exploration(0);
+         {
+             py::gil_scoped_release l;
+             get_input_array_shapes(buffer, &rows, &features);
+@@ -641,8 +645,11 @@ class Index {
+ 
+             if (normalize == false) {
+                 ParallelFor(0, rows, num_threads, [&](size_t row, size_t threadId) {
+-                    std::priority_queue<std::pair<dist_t, hnswlib::labeltype >> result = appr_alg->searchKnn(
+-                        (void*)items.data(row), k, p_idFilter);
++                    hnswlib::PhaseStats phase;
++                    std::priority_queue<std::pair<dist_t, hnswlib::labeltype >> result = appr_alg->searchKnnPhase(
++                        (void*)items.data(row), k, p_idFilter, &phase);
++                    navigation += phase.navigation;
++                    exploration += phase.exploration;
+                     if (result.size() != k)
+                         throw std::runtime_error(
+                             "Cannot return the results in a contiguous 2D array. Probably ef or M is too small");
+@@ -661,8 +668,11 @@ class Index {
+                     size_t start_idx = threadId * dim;
+                     normalize_vector((float*)items.data(row), (norm_array.data() + start_idx));
+ 
+-                    std::priority_queue<std::pair<dist_t, hnswlib::labeltype >> result = appr_alg->searchKnn(
+-                        (void*)(norm_array.data() + start_idx), k, p_idFilter);
++                    hnswlib::PhaseStats phase;
++                    std::priority_queue<std::pair<dist_t, hnswlib::labeltype >> result = appr_alg->searchKnnPhase(
++                        (void*)(norm_array.data() + start_idx), k, p_idFilter, &phase);
++                    navigation += phase.navigation;
++                    exploration += phase.exploration;
+                     if (result.size() != k)
+                         throw std::runtime_error(
+                             "Cannot return the results in a contiguous 2D array. Probably ef or M is too small");
+@@ -675,6 +685,7 @@ class Index {
+                 });
+             }
+         }
++        long count = appr_alg->metric_distance_computations - before;
+         py::capsule free_when_done_l(data_numpy_l, [](void* f) {
+             delete[] f;
+             });
+@@ -693,7 +704,63 @@ class Index {
+                 { rows, k },  // shape
+                 { k * sizeof(dist_t), sizeof(dist_t) },  // C-style contiguous strides for each index
+                 data_numpy_d,  // the data pointer
+-                free_when_done_d));
++                free_when_done_d),
++            count, navigation.load(), exploration.load());
++    }
++
++
++    py::tuple knnQueryPhaseStats(py::object input, size_t k = 1, int num_threads = -1) {
++        py::array_t<dist_t, py::array::c_style | py::array::forcecast> items(input);
++        size_t rows, features;
++        get_input_array_shapes(items.request(), &rows, &features);
++        if (num_threads <= 0)
++            num_threads = num_threads_default;
++
++        py::array_t<hnswlib::labeltype> labels({rows, k});
++        py::array_t<float> dists({rows, k});
++        auto L = labels.mutable_unchecked<2>();
++        auto D = dists.mutable_unchecked<2>();
++        std::vector<hnswlib::PhaseStats> phase(rows);
++        {
++            py::gil_scoped_release l;
++            ParallelFor(0, rows, num_threads, [&](size_t row, size_t threadId) {
++                std::vector<float> query(items.data(row), items.data(row) + features);
++                if (normalize)
++                    normalize_vector(query.data(), query.data());
++                phase[row].keep_dists = true;
++                auto result = appr_alg->searchKnnPhase(query.data(), k, nullptr, &phase[row]);
++                if (result.size() != k)
++                    throw std::runtime_error(
++                        "Cannot return the results in a contiguous 2D array. Probably ef or M is too small");
++                for (int i = k - 1; i >= 0; i--) {
++                    D(row, i) = result.top().first;
++                    L(row, i) = result.top().second;
++                    result.pop();
++                }
++            });
++        }
++
++        // query i: values[offsets[i]:offsets[i + 1]]
++        py::array_t<float> entry_dist(rows), boundary_dist(rows);
++        py::array_t<int64_t> navigation(rows), exploration(rows);
++        std::vector<int64_t> offsets(1, 0);
++        std::vector<float> values;
++        for (size_t row = 0; row < rows; row++) {
++            entry_dist.mutable_at(row) = phase[row].entry_dist;
++            boundary_dist.mutable_at(row) = phase[row].boundary_dist;
++            navigation.mutable_at(row) = phase[row].navigation;
++            exploration.mutable_at(row) = phase[row].exploration;
++            values.insert(values.end(), phase[row].explore_dists.begin(), phase[row].explore_dists.end());
++            offsets.push_back(values.size());
++        }
++        py::dict stats;
++        stats["navigation"] = navigation;
++        stats["exploration"] = exploration;
++        stats["entry_dist"] = entry_dist;
++        stats["boundary_dist"] = boundary_dist;
++        stats["explore_dist_offsets"] = py::array_t<int64_t>(offsets.size(), offsets.data());
++        stats["explore_dist_values"] = py::array_t<float>(values.size(), values.data());
++        return py::make_tuple(labels, dists, stats);
+     }
+ 
+ 
+@@ -951,6 +1018,11 @@ PYBIND11_PLUGIN(hnswlib) {
+             py::arg("k") = 1,
+             py::arg("num_threads") = -1,
+             py::arg("filter") = py::none())
++        .def("knn_query_phase_stats",
++            &Index<float>::knnQueryPhaseStats,
++            py::arg("data"),
++            py::arg("k") = 1,
++            py::arg("num_threads") = -1)
+         .def("add_items",
+             &Index<float>::addItems,
+             py::arg("data"),

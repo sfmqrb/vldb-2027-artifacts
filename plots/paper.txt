@@ -1,0 +1,6 @@
+# figure in my_figures/     its file in the LaTeX source of the paper
+fig02_fixed_setup.pdf       images/hnswnmslib_fixed_setup_dc_err_vs_size_all.pdf
+fig03_fixed_recall.pdf      images/hnswnmslib_diskann_fixed_error_distance_vs_size_7col.pdf
+fig04_billion.pdf           images/diskann_billion_fixed_error_dc_vs_size_k10.pdf
+fig06_explore_box.pdf       images/explore_box_sizes_r95.pdf
+fig07_lid.pdf               images/lid_medians_query_3k.pdf

@@ -1,0 +1,13 @@
+/raw/
+/data/
+/indexes/
+/my_results/
+/my_figures/
+/my_paper/
+/venv/
+/.tools/
+/hnswlib/
+/DiskANN/
+/run_all.log
+/build.log
+__pycache__/

@@ -1,0 +1,6 @@
+# hnswlib and diskannpy with the distance counter: see distance_counter/README.md
+numpy==1.26.4
+pandas==3.0.6
+scipy==1.17.1
+matplotlib==3.11.2
+faiss-cpu==1.16.1

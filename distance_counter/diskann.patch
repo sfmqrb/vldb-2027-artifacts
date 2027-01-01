@@ -1,0 +1,321 @@
+diff --git a/include/distance.h b/include/distance.h
+index f3b1de25..7a3ec8b2 100644
+--- a/include/distance.h
++++ b/include/distance.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "windows_customizations.h"
++#include <cstdint>
+ #include <cstring>
+ 
+ namespace diskann
+diff --git a/include/index.h b/include/index.h
+index b9bf4f38..1761fcd2 100644
+--- a/include/index.h
++++ b/include/index.h
+@@ -190,6 +190,9 @@ template <typename T, typename TagT = uint32_t, typename LabelT = uint32_t> clas
+ 
+     DISKANN_DLLEXPORT void count_nodes_at_bfs_levels();
+ 
++    std::atomic<uint64_t> build_distance_computations{0}; // a thread adds its distances once per step, not one by one
++    std::atomic<uint64_t> navigation_computations{0}, exploration_computations{0};
++
+     // This variable MUST be updated if the number of entries in the metadata
+     // change.
+     DISKANN_DLLEXPORT static const int METADATA_ROWS = 5;
+diff --git a/python/include/builder.h b/python/include/builder.h
+index 6b1a5b4f..bcac9d17 100644
+--- a/python/include/builder.h
++++ b/python/include/builder.h
+@@ -17,7 +17,7 @@ void build_disk_index(diskann::Metric metric, const std::string &data_file_path,
+                       double indexing_ram_budget, uint32_t num_threads, uint32_t pq_disk_bytes);
+ 
+ template <typename DT, typename TagT = DynamicIdType, typename LabelT = filterT>
+-void build_memory_index(diskann::Metric metric, const std::string &vector_bin_path,
++uint64_t build_memory_index(diskann::Metric metric, const std::string &vector_bin_path,
+                            const std::string &index_output_path, uint32_t graph_degree, uint32_t complexity,
+                            float alpha, uint32_t num_threads, bool use_pq_build,
+                            size_t num_pq_bytes, bool use_opq, bool use_tags = false,
+diff --git a/python/include/static_memory_index.h b/python/include/static_memory_index.h
+index 6ed5a082..57ee2590 100644
+--- a/python/include/static_memory_index.h
++++ b/python/include/static_memory_index.h
+@@ -34,6 +34,8 @@ template <typename DT> class StaticMemoryIndex
+         py::array_t<DT, py::array::c_style | py::array::forcecast> &queries, uint64_t num_queries, uint64_t knn,
+         uint64_t complexity, uint32_t num_threads);
+ 
++    uint64_t last_distance_computations = 0, last_navigation_computations = 0, last_exploration_computations = 0;
++
+   private:
+     diskann::Index<DT, StaticIdType, filterT> _index;
+ };
+diff --git a/python/src/_builder.py b/python/src/_builder.py
+index 013b7f2c..27732b53 100644
+--- a/python/src/_builder.py
++++ b/python/src/_builder.py
+@@ -325,7 +325,7 @@ def build_memory_index(
+     else:
+         use_tags = False
+ 
+-    _builder(
++    count = _builder(
+         distance_metric=dap_metric,
+         data_file_path=vector_bin_path,
+         index_output_path=index_prefix_path,
+@@ -345,3 +345,4 @@ def build_memory_index(
+     _write_index_metadata(
+         index_prefix_path, vector_dtype_actual, dap_metric, num_points, dimensions
+     )
++    return count
+diff --git a/python/src/_static_memory_index.py b/python/src/_static_memory_index.py
+index e481403c..61564edd 100644
+--- a/python/src/_static_memory_index.py
++++ b/python/src/_static_memory_index.py
+@@ -124,6 +124,18 @@ class StaticMemoryIndex:
+             initial_search_complexity=initial_search_complexity,
+         )
+ 
++    @property
++    def last_distance_computations(self) -> int:
++        return self._index.last_distance_computations
++
++    @property
++    def last_navigation_computations(self) -> int:
++        return self._index.last_navigation_computations
++
++    @property
++    def last_exploration_computations(self) -> int:
++        return self._index.last_exploration_computations
++
+     def search(
+             self, query: VectorLike, k_neighbors: int, complexity: int, filter_label: str = ""
+     ) -> QueryResponse:
+diff --git a/python/src/builder.cpp b/python/src/builder.cpp
+index e02a86d6..9533ce07 100644
+--- a/python/src/builder.cpp
++++ b/python/src/builder.cpp
+@@ -56,7 +56,7 @@ template std::string prepare_filtered_label_map<uint8_t>(diskann::Index<uint8_t,
+                                                          const std::string &, const std::string &, const std::string &);
+ 
+ template <typename T, typename TagT, typename LabelT>
+-void build_memory_index(const diskann::Metric metric, const std::string &vector_bin_path,
++uint64_t build_memory_index(const diskann::Metric metric, const std::string &vector_bin_path,
+                         const std::string &index_output_path, const uint32_t graph_degree, const uint32_t complexity,
+                         const float alpha, const uint32_t num_threads, const bool use_pq_build,
+                         const size_t num_pq_bytes, const bool use_opq, const bool use_tags,
+@@ -116,17 +116,18 @@ void build_memory_index(const diskann::Metric metric, const std::string &vector_
+     }
+ 
+     index.save(index_output_path.c_str());
++    return index.build_distance_computations;
+ }
+ 
+-template void build_memory_index<float>(diskann::Metric, const std::string &, const std::string &, uint32_t, uint32_t,
++template uint64_t build_memory_index<float>(diskann::Metric, const std::string &, const std::string &, uint32_t, uint32_t,
+                                         float, uint32_t, bool, size_t, bool, bool, const std::string &,
+                                         const std::string &, uint32_t);
+ 
+-template void build_memory_index<int8_t>(diskann::Metric, const std::string &, const std::string &, uint32_t, uint32_t,
++template uint64_t build_memory_index<int8_t>(diskann::Metric, const std::string &, const std::string &, uint32_t, uint32_t,
+                                          float, uint32_t, bool, size_t, bool, bool, const std::string &,
+                                          const std::string &, uint32_t);
+ 
+-template void build_memory_index<uint8_t>(diskann::Metric, const std::string &, const std::string &, uint32_t, uint32_t,
++template uint64_t build_memory_index<uint8_t>(diskann::Metric, const std::string &, const std::string &, uint32_t, uint32_t,
+                                           float, uint32_t, bool, size_t, bool, bool, const std::string &,
+                                           const std::string &, uint32_t);
+ 
+diff --git a/python/src/module.cpp b/python/src/module.cpp
+index 37651566..5919146c 100644
+--- a/python/src/module.cpp
++++ b/python/src/module.cpp
+@@ -56,6 +56,9 @@ template <typename T> inline void add_variant(py::module_ &m, const Variant &var
+                       const uint32_t>(),
+              "distance_metric"_a, "index_path"_a, "num_points"_a, "dimensions"_a, "num_threads"_a,
+              "initial_search_complexity"_a)
++        .def_readonly("last_distance_computations", &diskannpy::StaticMemoryIndex<T>::last_distance_computations)
++        .def_readonly("last_navigation_computations", &diskannpy::StaticMemoryIndex<T>::last_navigation_computations)
++        .def_readonly("last_exploration_computations", &diskannpy::StaticMemoryIndex<T>::last_exploration_computations)
+         .def("search", &diskannpy::StaticMemoryIndex<T>::search, "query"_a, "knn"_a, "complexity"_a)
+         .def("search_with_filter", &diskannpy::StaticMemoryIndex<T>::search_with_filter, "query"_a, "knn"_a,
+              "complexity"_a, "filter"_a)
+diff --git a/python/src/static_memory_index.cpp b/python/src/static_memory_index.cpp
+index d3ac079a..2ef78b19 100644
+--- a/python/src/static_memory_index.cpp
++++ b/python/src/static_memory_index.cpp
+@@ -47,7 +47,13 @@ NeighborsAndDistances<StaticIdType> StaticMemoryIndex<DT>::search(
+     py::array_t<StaticIdType> ids(knn);
+     py::array_t<float> dists(knn);
+     std::vector<DT *> empty_vector;
+-    _index.search(query.data(), knn, complexity, ids.mutable_data(), dists.mutable_data());
++    // marks the places a search cannot fill
++    std::fill_n(ids.mutable_data(), knn, std::numeric_limits<StaticIdType>::max());
++    const uint64_t navigation = _index.navigation_computations, exploration = _index.exploration_computations;
++    last_distance_computations =
++        _index.search(query.data(), knn, complexity, ids.mutable_data(), dists.mutable_data()).second;
++    last_navigation_computations = _index.navigation_computations - navigation;
++    last_exploration_computations = _index.exploration_computations - exploration;
+     return std::make_pair(ids, dists);
+ }
+ 
+@@ -72,14 +78,21 @@ NeighborsAndDistances<StaticIdType> StaticMemoryIndex<DT>::batch_search(
+     py::array_t<StaticIdType> ids({num_queries, knn});
+     py::array_t<float> dists({num_queries, knn});
+     std::vector<DT *> empty_vector;
++    std::fill_n(ids.mutable_data(), num_queries * knn, std::numeric_limits<StaticIdType>::max());
++    const uint64_t navigation = _index.navigation_computations, exploration = _index.exploration_computations;
+ 
+     omp_set_num_threads(static_cast<int32_t>(_num_threads));
+ 
+-#pragma omp parallel for schedule(dynamic, 1) default(none) shared(num_queries, queries, knn, complexity, ids, dists)
++    uint64_t count = 0;
++#pragma omp parallel for schedule(dynamic, 1) default(none) shared(num_queries, queries, knn, complexity, ids, dists) \
++    reduction(+ : count)
+     for (int64_t i = 0; i < (int64_t)num_queries; i++)
+     {
+-        _index.search(queries.data(i), knn, complexity, ids.mutable_data(i), dists.mutable_data(i));
++        count += _index.search(queries.data(i), knn, complexity, ids.mutable_data(i), dists.mutable_data(i)).second;
+     }
++    last_distance_computations = count;
++    last_navigation_computations = _index.navigation_computations - navigation;
++    last_exploration_computations = _index.exploration_computations - exploration;
+ 
+     return std::make_pair(ids, dists);
+ }
+diff --git a/src/index.cpp b/src/index.cpp
+index 4b38027d..6a48e0ed 100644
+--- a/src/index.cpp
++++ b/src/index.cpp
+@@ -734,6 +734,7 @@ template <typename T, typename TagT, typename LabelT> uint32_t Index<T, TagT, La
+ {
+     // REFACTOR TODO: This function does not support multi-threaded calculation of medoid.
+     // Must revisit if perf is a concern.
++    build_distance_computations += _data_store->capacity(); // one distance per point
+     return _data_store->calculate_medoid();
+ }
+ 
+@@ -854,6 +855,13 @@ std::pair<uint32_t, uint32_t> Index<T, TagT, LabelT>::iterate_to_fixed_point(
+         _pq_data_store->get_distance(scratch->aligned_query(), ids, dists_out, scratch);
+     };
+ 
++    uint32_t hops = 0;
++    uint32_t cmps = 0;
++    // The exploration phase starts with the first expansion that gets no closer to the query.
++    uint64_t navigation = 0, exploration = 0;
++    float best = std::numeric_limits<float>::max();
++    bool exploring = false;
++
+     // Initialize the candidate pool with starting points
+     for (auto id : init_ids)
+     {
+@@ -885,16 +893,16 @@ std::pair<uint32_t, uint32_t> Index<T, TagT, LabelT>::iterate_to_fixed_point(
+             uint32_t ids[] = {id};
+             float distances[] = {std::numeric_limits<float>::max()};
+             _pq_data_store->get_distance(aligned_query, ids, 1, distances, scratch);
++            cmps++;
++            navigation++;
+             distance = distances[0];
++            best = std::min(best, distance);
+ 
+             Neighbor nn = Neighbor(id, distance);
+             best_L_nodes.insert(nn);
+         }
+     }
+ 
+-    uint32_t hops = 0;
+-    uint32_t cmps = 0;
+-
+     while (best_L_nodes.has_unexpanded_node())
+     {
+         auto nbr = best_L_nodes.closest_unexpanded();
+@@ -982,10 +990,21 @@ std::pair<uint32_t, uint32_t> Index<T, TagT, LabelT>::iterate_to_fixed_point(
+         cmps += (uint32_t)id_scratch.size();
+ 
+         // Insert <id, dist> pairs into the pool of candidates
++        bool improved = false;
+         for (size_t m = 0; m < id_scratch.size(); ++m)
+         {
+             best_L_nodes.insert(Neighbor(id_scratch[m], dist_scratch[m]));
++            if (dist_scratch[m] < best) { best = dist_scratch[m]; improved = true; }
+         }
++        if (!improved) exploring = true;
++        (exploring ? exploration : navigation) += id_scratch.size();
++    }
++    if (!search_invocation)
++        build_distance_computations += cmps;
++    else
++    {
++        navigation_computations += navigation;
++        exploration_computations += exploration;
+     }
+     return std::make_pair(hops, cmps);
+ }
+@@ -1089,6 +1108,7 @@ void Index<T, TagT, LabelT>::occlude_list(const uint32_t location, std::vector<N
+     // Initialize occlude_factor to pool.size() many 0.0f values for correctness
+     occlude_factor.insert(occlude_factor.end(), pool.size(), 0.0f);
+ 
++    uint64_t computed = 0; // added to the count of the build once, at the end
+     float cur_alpha = 1;
+     while (cur_alpha <= alpha && result.size() < degree)
+     {
+@@ -1142,7 +1162,7 @@ void Index<T, TagT, LabelT>::occlude_list(const uint32_t location, std::vector<N
+                 if (!prune_allowed)
+                     continue;
+ 
+-                float djk = _data_store->get_distance(iter2->id, iter->id);
++                float djk = _data_store->get_distance(iter2->id, iter->id); computed++;
+                 if (_dist_metric == diskann::Metric::L2 || _dist_metric == diskann::Metric::COSINE)
+                 {
+                     occlude_factor[t] = (djk == 0) ? std::numeric_limits<float>::max()
+@@ -1162,6 +1182,7 @@ void Index<T, TagT, LabelT>::occlude_list(const uint32_t location, std::vector<N
+         }
+         cur_alpha *= 1.2f;
+     }
++    build_distance_computations += computed;
+ }
+ 
+ template <typename T, typename TagT, typename LabelT>
+@@ -1188,7 +1209,9 @@ void Index<T, TagT, LabelT>::prune_neighbors(const uint32_t location, std::vecto
+     if (_pq_dist)
+     {
+         for (auto &ngh : pool)
+-            ngh.distance = _data_store->get_distance(ngh.id, location);
++        {
++            ngh.distance = _data_store->get_distance(ngh.id, location); build_distance_computations++;
++        }
+     }
+ 
+     // sort the pool based on distance to query and prune it with occlude_list
+@@ -1266,6 +1289,7 @@ void Index<T, TagT, LabelT>::inter_insert(uint32_t n, std::vector<uint32_t> &pru
+                     dummy_visited.insert(cur_nbr);
+                 }
+             }
++            build_distance_computations += dummy_pool.size(); // one distance per entry
+             std::vector<uint32_t> new_out_neighbors;
+             prune_neighbors(des, dummy_pool, new_out_neighbors, scratch);
+             {
+@@ -1374,6 +1398,7 @@ template <typename T, typename TagT, typename LabelT> void Index<T, TagT, LabelT
+                     dummy_visited.insert(cur_nbr);
+                 }
+             }
++            build_distance_computations += dummy_pool.size(); // one distance per entry
+             prune_neighbors(node, dummy_pool, new_out_neighbors, scratch);
+ 
+             _graph_store->clear_neighbours((location_t)node);
+@@ -1419,6 +1444,7 @@ void Index<T, TagT, LabelT>::prune_all_neighbors(const uint32_t max_degree, cons
+                         dummy_visited.insert(cur_nbr);
+                     }
+                 }
++                build_distance_computations += dummy_pool.size(); // one distance per entry
+ 
+                 prune_neighbors((uint32_t)node, dummy_pool, range, maxc, alpha, new_out_neighbors, scratch);
+                 _graph_store->clear_neighbours((location_t)node);
+@@ -2365,7 +2391,7 @@ inline void Index<T, TagT, LabelT>::process_delete(const tsl::robin_set<uint32_t
+             expanded_nghrs_vec.reserve(expanded_nodes_set.size());
+             for (auto &ngh : expanded_nodes_set)
+             {
+-                expanded_nghrs_vec.emplace_back(ngh, _data_store->get_distance((location_t)loc, (location_t)ngh));
++                expanded_nghrs_vec.emplace_back(ngh, _data_store->get_distance((location_t)loc, (location_t)ngh)); build_distance_computations++;
+             }
+             std::sort(expanded_nghrs_vec.begin(), expanded_nghrs_vec.end());
+             std::vector<uint32_t> &occlude_list_output = scratch->occlude_list_output();

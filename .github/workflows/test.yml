@@ -1,0 +1,59 @@
+# On every push that changes more than a README: the figures from the stored results on macOS and on Windows.
+# Started by hand (Actions, "Run workflow"): also all steps of a run on two sizes of Rand64, at two execution levels, on Ubuntu.
+name: test
+on:
+  push:
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+jobs:
+  test:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Figures and tables from results/
+        run: |
+          bash run_all.sh redraw
+          diff figures/numbers.txt my_figures/numbers.txt
+      - name: Libraries, dataset, experiments and figures on Rand64 up to 62.5K points, with 200 queries
+        run: bash run_all.sh quick --datasets rand64 --max-size 62.5K --queries 200
+      - name: The execution level tour on the same input, in a folder of its own
+        run: |
+          mv my_results my_results_quick
+          bash run_all.sh tour --datasets rand64 --max-size 62.5K --queries 200
+          test "$(tail -n +2 my_results/benchmark.csv | cut -d, -f3-5 | sort -u | tr '\n' ' ')" = "hnsw,32,200 vamana,32,200 "
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: outputs
+          path: |
+            my_figures
+            my_results
+            my_results_quick
+            run_all.log
+            build.log
+  redraw-on-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Figures and tables from results/
+        run: |
+          bash run_all.sh redraw
+          diff figures/numbers.txt my_figures/numbers.txt
+  redraw-on-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Figures and tables from results/, with plain Python
+        run: |
+          python -m pip install -r requirements.txt
+          python plots/redraw.py
+          python -c "import pathlib, sys; a, b = (pathlib.Path(p).read_text().splitlines() for p in ('figures/numbers.txt', 'my_figures/numbers.txt')); sys.exit(a != b)"

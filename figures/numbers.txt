@@ -1,0 +1,36 @@
+Fits of the power law and the poly-logarithm (plots/fits.py)
+  figure            dataset  curves  average_rmse_power  median_rmse_power  average_rmse_polylog  median_rmse_polylog  average_rmse_polylog_b_0_to_3  median_rmse_polylog_b_0_to_3  power_better_than_polylog  power_better_than_polylog_b_0_to_3
+Figure 3               sift      32                2.14               1.61                  4.18                 4.18                           6.37                          4.57                         25                                  27
+Figure 3               deep      32                1.94               1.67                  4.77                 4.72                          10.47                          8.41                         30                                  32
+Figure 3               wiki      32                5.93               5.64                  5.19                 4.64                          16.06                          5.43                          8                                  16
+Figure 3             spacev      32                8.29               7.91                  4.60                 4.72                           8.64                          5.47                          0                                   7
+Figure 3              glove      32                1.36               1.28                  1.64                 1.34                          17.58                         16.61                         18                                  32
+Figure 3             rand64      32                1.10               0.99                  4.32                 4.29                          49.40                         48.33                         32                                  32
+Figure 3               gist      32                2.07               1.99                  3.37                 3.39                          23.35                         22.56                         29                                  32
+Figure 3             openai      32                2.85               2.78                  1.62                 1.54                           8.97                          5.72                          2                                  20
+Figure 3        five sparse     160                1.72               1.48                  3.66                 3.58                          21.43                         17.06                        134                                 155
+Figure 3 wiki+spacev+openai      96                5.69               5.52                  3.80                 3.54                          11.22                          5.44                         10                                  43
+Figure 4               sift       4                1.96               1.83                  7.08                 6.62                          17.68                         16.45                          4                                   4
+Figure 4               deep       4                2.62               2.46                  8.59                 8.55                          27.61                         26.57                          4                                   4
+Figure 4             spacev       4               12.13              11.95                  7.94                 8.06                          17.01                          9.44                          0                                   1
+
+Share of the exploration phase in the cost (plots/phases.py)
+Figures 3 and 4, recall 90%: median 85%, minimum 62%, 491 points
+Figures 3 and 4, recall 99%: median 97%, minimum 84%, 491 points
+
+Figure 7, and the LID column of Table 2 (plots/fig07_lid.py)
+sift      19.5
+deep      20.5
+wiki      28.1
+spacev    28.4
+glove     32.9
+rand64    40.1
+gist      42.1
+openai    46.1
+
+Correlation between the growth of LID and of the cost (plots/lid_correlation.py)
+   k  steps  correlation
+ 500     50         0.75
+2000     50         0.76
+8000     50         0.73
+

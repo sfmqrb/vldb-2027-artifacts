@@ -1,0 +1,6 @@
+# the image needs only what installs the libraries; the repository is mounted when it runs
+*
+!requirements.txt
+!run_all.sh
+!distance_counter
+!tests
