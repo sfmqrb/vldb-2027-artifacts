@@ -28,6 +28,7 @@ bash run_all.sh --docker full     # everything, as in the paper, about 11 days
 
 - `bash run_all.sh EXECUTION_LEVEL` does everything, from the datasets to the figures.
 - The figures go to `my_figures/`, the measurements to `my_results/`, all output to `run_all.log`.
+- With `--with-paper`, `redraw` and `full` also compile the paper in [`paper/`](paper) with the new figures, into `my_paper/`.
 - We recommend `--docker`, which makes a run portable. Its image takes 4 minutes to build and 3.4 GB of storage.
 - Without `--docker`, the script installs what is missing (e.g., g++, git, aria2, libmkl-full-dev, etc.).
 

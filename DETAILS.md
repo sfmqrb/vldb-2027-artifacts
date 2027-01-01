@@ -23,7 +23,7 @@ More on the artifacts of "On the Scalability of Graph-Based Vector Search". [`RE
 | `--keep-indexes` | keeps every index, where an index is otherwise deleted after its searches |
 | `--hnsw-only` | measures only the HNSW indexes: DiskANN is not built, and Figure 4 is left out |
 | `--all-indexes` | builds all eight indexes of Figure 3 per size, which `tour` otherwise does not |
-| `--with-paper DIR` | compiles the paper, whose LaTeX source is in DIR, with the new figures and writes `my_paper/main.pdf`; it needs TeX Live, or `--docker` |
+| `--with-paper` | with `redraw` or `full`: also compiles the paper in [`paper/`](paper) with the new figures and writes `my_paper/main.pdf`; it needs TeX Live, or `--docker` |
 | `--force` | goes on although memory, disk or a checksum does not fit |
 
 Some examples:
@@ -35,11 +35,14 @@ bash run_all.sh full --datasets wiki openai --max-size 10M        # Wiki and Ope
 bash run_all.sh tour --max-size 1M                                # the tour, with no dataset beyond 1M points
 bash run_all.sh tour --max-size 1M --all-indexes                  # the same with all eight indexes of Figure 3
 bash run_all.sh tour --hnsw-only                                  # the tour without DiskANN
+bash run_all.sh --docker redraw --with-paper                      # the figures from our measurements, and the paper with them
 ```
 
 `quick` and `tour` take their points from our release, which reaches 1M points, 500K for OpenAI, 2.7M for Wiki, and 10M for SIFT, DEEP and SpaceV. Of OpenAI's 20,000 queries, they use 10,000, chosen at random. Larger sizes and Figure 4 need `full`.
 
 A results folder holds the measurements of one kind of run: those of `full`, or those of `quick` and `tour`, with one number of queries. If `my_results/` holds another kind, `run_all.sh` stops at once and asks to move it away. A dataset in `data/` likewise comes either from our release or from its source: `full` replaces the points of the release by the dataset from its source, and `quick` and `tour` stop at a dataset that `full` prepared. A download is deleted once its dataset is prepared.
+
+The paper is compiled from all of its measurements or not at all. `--with-paper` therefore goes only with `redraw`, which draws from our measurements, and with `full` without an option that leaves measurements out (`--datasets`, `--figures`, `--max-size`, `--queries`, `--hnsw-only`, `--force`). After `full`, it also checks that `my_results/` holds every measurement that `results/` holds, and stops if one is missing. The measurements of `quick` and `tour` thus never reach the paper.
 
 At the execution level `full`, the figures need:
 
@@ -56,6 +59,7 @@ The memory is that of a run with 96 threads, and of `quick` with 16: it grows wi
 
 ```
 run_all.sh         everything in one script
+paper/             the paper: its LaTeX source and its PDF
 Dockerfile         the container of run_all.sh --docker
 results/           our measurements
 figures/           our figures, shown in its README, and numbers.txt with what the plot scripts print

@@ -29,7 +29,7 @@
 #   --keep-indexes      keep every index (default: delete an index after its searches)
 #   --hnsw-only         only the HNSW indexes: DiskANN is not built, and Figure 4 is left out
 #   --all-indexes       all eight indexes of Figure 3 per size, which tour does not build otherwise
-#   --with-paper DIR    compile the paper, whose LaTeX source is in DIR, with the new figures
+#   --with-paper        with redraw or full: also compile the paper in paper/ with the new figures, into my_paper/
 #   --force             go on although memory, disk or a checksum does not fit
 #
 # The results go to my_results/, the figures to my_figures/, all output to run_all.log.
@@ -71,6 +71,7 @@ while [ $# -gt 0 ]; do
     --keep-indexes) keep=1 ;;
     --hnsw-only) hnsw=1 ;;
     --all-indexes) all_indexes=1 ;;
+    --with-paper) paper=$here/paper ;;
     --force) force=1 ;;
     --datasets)
         while [ $# -gt 1 ] && [[ " $ALL " == *" $2 "* ]]; do
@@ -86,7 +87,7 @@ while [ $# -gt 0 ]; do
         done
         [ -n "$figures" ] || die "--figures needs numbers, for example --figures 4 7"
         ;;
-    --max-size | --queries | --threads | --storage | --with-paper)
+    --max-size | --queries | --threads | --storage)
         [ $# -gt 1 ] || die "$1 needs a value"
         case $1 in
         --max-size) max_size=$2 ;;
@@ -96,7 +97,6 @@ while [ $# -gt 0 ]; do
             [ -n "$2" ] || die "--storage needs a folder"
             storage=$(absolute "$2")
             ;;
-        --with-paper) paper=$(absolute "$2") ;;
         esac
         shift
         ;;
@@ -112,6 +112,16 @@ if [ -z "$level" ]; then
     usage
     exit 1
 fi
+if [ -n "$paper" ]; then
+    # the paper is compiled from all of its measurements or not at all: ours, or those of a run of everything
+    case $level in
+    redraw | full) ;;
+    *) die "--with-paper goes only with redraw and full, which draw every figure of the paper from all measurements" ;;
+    esac
+    [ -z "$datasets$figures$max_size$queries$hnsw$force" ] || die "--with-paper needs all measurements of the paper:" \
+        "leave out --datasets, --figures, --max-size, --queries, --hnsw-only and --force"
+    [ -f "$paper/main.tex" ] || die "paper/main.tex is missing"
+fi
 case $level in
 quick) : "${datasets:=glove rand64}" "${max_size:=150K}" "${queries:=1000}" ;;
 tour | full) : "${datasets:=$ALL}" ;;
@@ -122,7 +132,6 @@ figures=$(echo $figures)
 [[ -z $max_size || $max_size =~ ^[0-9]+(\.[0-9]+)?[KMB]$ ]] || die "--max-size is a size such as 500K, 10M or 1B"
 [[ -z $threads || $threads =~ ^[1-9][0-9]*$ ]] || die "--threads is a number"
 [[ -z $queries || $queries =~ ^[1-9][0-9]*$ ]] || die "--queries is a number"
-[ -z "$paper" ] || [ -d "$paper" ] || die "--with-paper: $paper is not a folder"
 measures="" ours="" few=""
 case $level in quick | tour | full) measures=1 ;; esac
 case $level in quick | tour) ours=1 ;; esac  # the sizes of tour, with our points from the release
@@ -168,12 +177,11 @@ if [ -n "$docker" ]; then
         run+=(-v "$(cd "$storage" && pwd):/storage")
         args+=(--storage /storage)
     fi
-    if [ -n "$paper" ]; then
-        run+=(-v "$(cd "$paper" && pwd):/paper:ro")
-        args+=(--with-paper /paper)
-    fi
+    [ -z "$paper" ] || args+=(--with-paper)
     exec "${run[@]}" $tag "${args[@]}"
 fi
+[ -z "$paper" ] || command -v pdflatex > /dev/null ||
+    die "--with-paper needs pdflatex: install TeX Live and start again, or use --docker"
 
 # ---------------------------------------------------------------------------------------------------------------------
 # stages: a failure names the stage it happened in
@@ -523,34 +531,35 @@ figures() {
 
 compile_paper() {
     begin "paper"
-    local main fig target out=$here/my_paper
-    paper=$(cd "$paper" && pwd)
-    main=$(grep -l '\\documentclass' "$paper"/*.tex | head -n 1) || die "no LaTeX file with \\documentclass in $paper"
-    command -v pdflatex > /dev/null || die "pdflatex is not installed: install TeX Live and start again, or use --docker"
-    # the paper is read from its folder; my_paper/ gets only the new figures and what LaTeX writes
+    local fig target out=$here/my_paper
+    # an earlier copy goes first, so that a run that ends here leaves no paper behind
     rm -rf "$out"
+    if [ -n "$measures" ]; then
+        "$py" plots/complete.py --results "$here/my_results" ||
+            die "the paper is compiled only from complete measurements"
+    fi
+    # a copy of the paper with the new figures, compiled where it is, without its old PDF
+    cp -r "$paper" "$out"
+    rm -f "$out/main.pdf"
     while read -r fig target; do
         case $fig in "" | "#"*) continue ;; esac
-        if [ -e "$here/my_figures/$fig" ] && [ -e "$paper/$target" ]; then
-            mkdir -p "$out/$(dirname "$target")"
-            cp "$here/my_figures/$fig" "$out/$target"
-            note "$target  <-  my_figures/$fig"
-        fi
+        [ -e "$here/my_figures/$fig" ] || die "my_figures/$fig was not drawn"
+        [ -e "$out/$target" ] || die "paper/$target is missing"
+        cp "$here/my_figures/$fig" "$out/$target"
+        note "$target  <-  my_figures/$fig"
     done < plots/paper.txt
-    [ -d "$out" ] || die "none of the figures of plots/paper.txt is both in my_figures/ and in $paper"
     cd "$out"
-    export TEXINPUTS=".:$paper:" BIBINPUTS=".:$paper:" BSTINPUTS=".:$paper:"
-    main=$(basename "$main" .tex)
     if command -v latexmk > /dev/null; then
-        quiet latexmk -pdf -interaction=nonstopmode -halt-on-error "$paper/$main.tex"
+        quiet latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex
     else
-        quiet pdflatex -interaction=nonstopmode -halt-on-error "$paper/$main.tex"
-        quiet bibtex "$main" || true
-        quiet pdflatex -interaction=nonstopmode -halt-on-error "$paper/$main.tex"
-        quiet pdflatex -interaction=nonstopmode -halt-on-error "$paper/$main.tex"
+        quiet pdflatex -interaction=nonstopmode -halt-on-error main.tex
+        quiet bibtex main || true
+        quiet pdflatex -interaction=nonstopmode -halt-on-error main.tex
+        quiet pdflatex -interaction=nonstopmode -halt-on-error main.tex
     fi
+    [ -s main.pdf ] || die "LaTeX wrote no main.pdf"
     cd "$here"
-    note "my_paper/$main.pdf"
+    note "my_paper/main.pdf"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -573,7 +582,8 @@ end_stage
 printf '\n[%s] done in %s\n' "$(date +%H:%M:%S)" "$(took $SECONDS)"
 printf '    %s\n' "${times[@]}"
 if [ "$level" != setup ]; then
-    note "figures: my_figures/    printed numbers: my_figures/numbers.txt${measures:+    measurements: my_results/}"
+    made="figures: my_figures/    printed numbers: my_figures/numbers.txt${measures:+    measurements: my_results/}"
+    note "$made${paper:+    paper: my_paper/main.pdf}"
 fi
 exit
 }

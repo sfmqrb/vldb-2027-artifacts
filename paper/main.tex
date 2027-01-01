@@ -1,0 +1,600 @@
+\pdfoutput=1
+\documentclass[sigconf, nonacm]{acmart}
+
+\usepackage{pvldb}
+\renewcommand\vldbdoi{XX.XX/XXX.XX}
+\renewcommand\vldbpages{XXX-XXX}
+\renewcommand\vldbavailabilityurl{https://github.com/sfmqrb/vldb-2027-artifacts}
+
+\let\Bbbk\relax
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\MakeRobust{\nobreakdash}
+\usepackage{hyperref}
+\usepackage{makecell}
+\usepackage{booktabs}
+\usepackage{threeparttable}
+
+\usepackage{subcaption}
+
+\usepackage[skip=5pt]{caption}
+\setlength{\textfloatsep}{7pt plus 1pt minus 2pt}
+\setlength{\dbltextfloatsep}{7pt plus 1pt minus 2pt}
+\usepackage{balance}
+\usepackage{tablefootnote}
+\usepackage{multirow}
+\usepackage{enumitem}
+
+\newcommand{\fulllast}[1][0.6]{\parfillskip=0pt plus #1\hsize \tolerance=3000 \emergencystretch=1em\relax}
+\newcommand{\Paragraph}[1]{\par\addvspace{2pt minus 2pt}\noindent\textbf{#1.}}
+
+\newcommand{\ddbl}{{D_\mathrm{dbl}}}
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}
+{\theoremstyle{acmplain}\newtheorem{proposition}[theorem]{Proposition}}
+
+\theoremstyle{acmplain}
+
+\newcommand{\dman}{D_\mathrm{man}}
+\newcommand{\dper}{D_\mathrm{per}}
+
+\newcounter{lumprop}
+\newcommand{\LUMprop}[1]{\refstepcounter{lumprop}\label{#1}\emph{Property~\thelumprop.}}
+
+\hyphenation{sift deep spacev wiki glove gist openai}
+
+\setcounter{topnumber}{1}\setcounter{bottomnumber}{0}\setcounter{totalnumber}{1}\setcounter{dbltopnumber}{1}
+\brokenpenalty=100
+\begin{document}
+    \title[{On the Scalability of Graph-Based Vector Search [Experiment, Analysis \& Benchmark]}]{%
+    On the Scalability of Graph-Based Vector Search\texorpdfstring{\\{}}{ }[Experiment, Analysis \& Benchmark]}
+
+	\author{Sajad Faghfoor Maghrebi}
+	\orcid{0009-0009-0882-4999}
+	\affiliation{\institution{University of Toronto}
+		  \city{Toronto}
+		  \country{Canada}
+		}
+	\email{smaghrebi@cs.toronto.edu}
+
+    \author{Navid Eslami}
+	\orcid{0009-0001-3522-5846}
+	\affiliation{\institution{University of Toronto}
+		  \city{Toronto}
+		  \country{Canada}
+		}
+	\email{navideslami@cs.toronto.edu}
+
+	\author{Ioana O. Bercea}
+	\orcid{0000-0001-8430-2441}
+	\affiliation{\institution{KTH Royal Institute of Technology}
+		  \city{Stockholm}
+		  \country{Sweden}
+		}
+	\email{bercea@kth.se}
+
+	\author{Niv Dayan}
+	\orcid{0000-0003-0314-0167}
+	\affiliation{\institution{University of Toronto}
+		  \city{Toronto}
+		  \country{Canada}
+		}
+	\email{nivdayan@cs.toronto.edu}
+	
+\begin{abstract}
+Graph-based indexes such as HNSW and Vamana underpin approximate nearest neighbor search in modern vector databases. Their search cost is widely believed to grow poly-logarithmically with dataset size~$N$, yet little empirical or theoretical evidence supports this belief for indexes used in practice. We study how search cost scales at fixed recall for both indexes on eight datasets of up to one billion vectors. We find that search cost follows a \emph{sublinear power law}, growing proportionally to~$N^{c}$ for~$0<c<1$, with growth slowing on two of the datasets beyond tens of millions of vectors.
+
+To explain these findings, we show that graph-based search spends most of its effort near the query, exploring roundabout paths to discover the nearest neighbors. This exploration is highly sensitive to dimensionality. In higher dimensions, edges can point in more directions, making it harder to find those leading toward the nearest neighbors.
+
+But why does search cost follow a power law, and why does its growth eventually slow down on some datasets, despite a fixed data distribution? We develop a hypothesis to explain both phenomena. Embeddings tend to concentrate around lower-dimensional geometric structures known as manifolds. While the manifold dimensionality remains fixed, the \emph{perceived dimensionality}---the dimensionality revealed by the available data points---increases approximately logarithmically with~$N$ as more points sample the manifold at progressively finer resolutions. This increase intensifies the curse of dimensionality, giving rise to the observed power law. As perceived dimensionality approaches manifold dimensionality, search cost growth slows down. We support this hypothesis experimentally and prove corresponding lower bounds on search cost under a natural model of real-world data. Our findings provide a foundation for configuring indexes and provisioning resources to meet performance and recall targets as datasets grow.
+\end{abstract}
+	
+	\maketitle
+
+\enlargethispage{22pt}
+\vldbtopmatter
+
+\section{Introduction}
+\label{sec:introduct}
+
+\Paragraph{Vector Databases}
+Over the past several years, vector search has evolved from a niche capability into a mainstream database primitive. Today, over 40 database systems support vector search, ranging from purpose-built vector databases such as Milvus, Pinecone, and Qdrant to established systems such as PostgreSQL, Oracle, MongoDB, Redis, and Elasticsearch~\cite{pan2024survey, dbengines2026vector}. The underlying idea is to embed complex data objects, such as documents, images, and videos, as points in a high-dimensional space where geometric proximity reflects semantic similarity~\cite{baevski2020wav2vec20frameworkselfsupervised, reimers2019sentencebertsentenceembeddingsusing}. Similarity search thus reduces to nearest neighbor search. In high dimensions, however, finding the exact nearest neighbors can be nearly as expensive as scanning the entire dataset~\cite{weber1998quantitativequant}. Vector databases therefore rely on \emph{approximate nearest neighbor} (ANN) indexes~\cite{NSG, HNSW, DiskANN}, which accelerate search at the expense of potentially missing some of the true nearest neighbors. Accuracy is typically measured in terms of \emph{recall}, defined as the fraction of true nearest neighbors returned.
+
+\Paragraph{Graph-based Indexes}
+\looseness=-1 Various approaches to ANN indexing have been proposed, including locality-sensitive hashing (LSH)~\cite{indyk1998approximateLSH, gionis1999similarityLSH}, clustering~\cite{jegou2010product, chen2021spannhighlyefficientbillionscaleapproximate}, and graph-based indexing~\cite{SNG, NSG, HNSW}. Graph-based indexes have emerged as a leading approach, often achieving lower search costs at the same recall~\cite{aumuller2020ann, wang2021comprehensive} by keeping the space navigable rather than imposing rigid spatial partitions. At their core, graph-based ANN indexes represent each vector as a node in a graph, with edges connecting it to a selected set of other nodes (i.e., its neighbors). To answer a query, they employ \emph{beam search}, a generalization of greedy search. Starting from an entry node, beam search traverses the graph in search of nodes closer to the query point. Throughout the traversal, it maintains a bounded candidate list comprising the closest nodes encountered so far. The maximum size of this list is a tunable parameter called the \emph{beam width}. At each step, beam search selects the candidate closest to the query among those whose neighbors have not yet been examined. We refer to such candidates as \emph{unexpanded}. The search then examines the neighbors of the selected candidate and computes their distances to the query. It merges these neighbors into the candidate list, retaining only the closest nodes encountered so far, up to the beam width. Search terminates once all remaining candidates have been expanded and returns the desired number~$k$ of closest candidates.
+
+{\fulllast Among ANN indexing techniques, two graph-based designs dominate in practice: HNSW~\cite{HNSW} and Vamana~\cite{DiskANN}. Of the 42 database systems classified by DB-Engines as supporting vector search~\cite{dbengines2026vector}, at least 34 (81\%) support one or both of these indexes or their variants. Both designs build on two key principles. First, they selectively prune edges so that each node has neighbors in diverse directions, increasing the likelihood that the search can make progress toward the query regardless of its direction. Second, drawing on the intuition behind skip lists~\cite{skiplist} and navigable small-world networks~\cite{kleinberg2000small, malkov2014approximate}, they retain edges spanning a wide range of distances, allowing the search to approach the query through progressively finer-grained hops.\par}
+
+\Paragraph{Sustaining Accuracy as Data Grows}
+In many applications, new data is continuously inserted into the vector database, causing the underlying graph to grow~\cite{singh2021freshdiskann, xu2023spfresh, baranchuk2023dedrift}. A well-known phenomenon is that, for a fixed beam width, recall tends to deteriorate as the dataset grows~\cite{duan2025pgtuner, manohar2024parlayann, zhao2026grab}. This deterioration is a consequence of the dataset size itself: it occurs even when the index is built from scratch over the larger dataset. Intuitively, as more points populate the space, the search must distinguish the true nearest neighbors from a growing number of plausible candidates.
+
+This deterioration in recall poses a problem for users who require consistent quality-of-service guarantees; for such users, vector databases must continue to meet their recall targets even as the dataset grows~\cite{li2025sieve, chatzakis2025darth, turbopuffer2024recall}. Doing so requires increasing the beam width, allowing the search to explore more paths and thereby increasing its chances of finding the true nearest neighbors~\cite{duan2025pgtuner, manohar2024parlayann, zhao2026grab}. A common practice is to measure recall against exact search results~\cite{qdrant_recall, vespa_recall, elastic_recall} and adjust the beam width accordingly to meet the target recall~\cite{manohar2024parlayann, turbopuffer2024recall, chatzakis2025darth}. Recent work in academia~\cite{chatzakis2025darth, zhang2026distribution, earlyterm2020} and industry~\cite{zilliz_autoindex, turbopuffer2024recall} seeks to automate this process using statistical or learned models that predict the search effort required to achieve a target recall. Underlying all these approaches is a fundamental question: \emph{How does search cost scale with dataset size when recall is held constant?}
+
+\Paragraph{Logarithmic Folklore}
+The conventional wisdom in the literature is that graph-based indexes can sustain a fixed recall with a search cost that grows poly-logarithmically with dataset size. Yet the evidence supporting this claim for indexes used in practice is limited. The original HNSW and Vamana papers provide empirical evidence or theoretical arguments under conditions that do not reflect how these indexes are used in practice (e.g., low dimensionality, unbounded node degrees, or quadratic index construction costs). In Section~\ref{sec:background}, we examine the claims made in these papers, showing that poly-logarithmic search complexity has not been established under the conditions in which these indexes are commonly used. Nevertheless, claims of poly-logarithmic scalability have propagated into industry documentation~\cite{elastic-labs-knn, milvus-index, opensearch-knn-tuning, pinecone_hnsw, qdrant-hnsw-course, redis-hnsw-blog, weaviate-vectorindex}, academic surveys~\cite{pan2024survey, pan2024vector, wang2021comprehensive}, and research papers~\cite{patel2024acorn, liang2024unify, gong2025shortcuts, wang2025timestamp, HM-ann, doshi2020lannswebscaleapproximatenearest2, li2025sieve}, which often present it as an established property of these indexes.
+
+\Paragraph{Observed Scaling}
+In Section~\ref{sec:scaling_graph}, we put the logarithmic folklore to the test through extensive experiments spanning eight datasets, a wide range of dataset sizes, and multiple index configurations and recall targets. To isolate the impact of dataset size on search cost, we increase the beam width just enough to meet a fixed recall target as the dataset grows and measure the resulting number of distance computations per query. Our experiments show that the average search cost initially grows proportionally to~$N^{c}$, where~$N$ is the dataset size and~$c$ is a constant between zero and one. This scaling behavior, which we call a \emph{sublinear power law}, represents substantially faster growth than the logarithmic folklore suggests. However, we further observe that as some of our datasets grow to tens of millions of vectors and above, the growth rate of search cost slows down, deviating from the power law. The remainder of this paper develops a unifying theory to explain both observations.
+
+\Paragraph{Search Cost and Dimensionality}
+\looseness=-1 To explain the observed scaling behavior, we first identify the performance bottleneck of beam search. Our experiments in Section~\ref{sec:why-a-power-law} reveal that the search reaches the vicinity of the query at relatively little cost but spends most of its effort exploring this vicinity, following roundabout paths until it encounters edges leading to the true nearest neighbors. We call this the \emph{exploration phase}. The high cost of the exploration phase can be understood geometrically. In higher dimensions, the number of distinguishable directions in which edges can point grows exponentially. Yet practical graph-based indexes impose a fixed upper bound on each node's out-degree. Consequently, the fraction of directions covered by a node's outgoing edges diminishes exponentially with dimensionality. This means that the probability of encountering an edge leading toward the query's nearest neighbors can decrease exponentially with dimensionality, forcing the search to explore exponentially more nodes before it discovers such an edge.
+
+\Paragraph{The Role of Perceived Dimensionality}
+{\emergencystretch=1em While the curse of dimensionality explains why the exploration phase is expensive, it does not explain why its cost initially follows a power law or why its growth eventually slows down on some datasets, even when the data distribution does not change. We propose a hypothesis to \mbox{explain both phenomena}.\par}
+
+Our starting point is the observation that although the embedding space may have hundreds or thousands of dimensions, semantic variation among data items is often governed by far fewer independent features~\cite{ansuini2019intrinsic, cheng2025emergence, tsukagoshi2025redundancy}. Consequently, the distribution of the embeddings tends to be shaped like lower-dimensional geometric structures known as \emph{manifolds}~\cite{fefferman2016testing, goodfellow2016deep, cheng2025emergence}. We distinguish between two notions of dimensionality for these manifolds. The \emph{manifold dimensionality} characterizes the underlying geometry of the data and remains fixed as the dataset grows. In contrast, the \emph{perceived dimensionality} characterizes the geometry revealed by the available data points. When the dataset is small, the points sample the manifold sparsely, revealing its geometry only at low resolution. As the dataset grows, the points reveal the manifold's geometry at increasingly fine resolutions, causing perceived dimensionality to increase and gradually approach manifold dimensionality.
+
+Our hypothesis is that as perceived dimensionality increases, the curse of dimensionality becomes more pronounced, making the exploration phase increasingly expensive. To test this hypothesis, we measure local intrinsic dimensionality (LID)~\cite{houle2017local,amsaleg2015lid,aumuller2021lid}, a widely used measure of the effective dimensionality of data, across all eight datasets. Our measurements reveal that perceived dimensionality grows approximately logarithmically with dataset size, consistent with the need for exponentially more points to resolve additional dimensions of the manifold. Combined with the exponential sensitivity of the exploration phase's cost to perceived dimensionality, this logarithmic growth gives rise to the observed power law.
+
+As perceived dimensionality approaches manifold dimensionality, however, the cost of the exploration phase grows at a progressively slower rate. In our experiments, perceived dimensionality levels off at tens of millions of vectors in precisely the two datasets where search cost deviates from the sublinear power law, lending further support to our hypothesis. In Section~\ref{sec:why-a-power-law}, we formalize the hypothesis as a lower bound on search cost. In Section~\ref{sec:theory-power-law}, we prove this bound under a natural model of the data.
+
+\Paragraph{Practical Implications}
+{\fulllast[0.4] Our findings indicate that the number of points needed for perceived dimensionality to approach manifold dimensionality grows exponentially with the latter. Consequently, for high-dimensional manifolds, the slowdown in search cost growth may occur only at dataset sizes far beyond those encountered in practice. Graph-based indexes therefore tend to exhibit power-law scaling over much, if not all, of their practical operating range, contrary to the prevailing belief that search cost grows poly-logarithmically with dataset size. This insight is critical for tuning graph-based indexes and provisioning their computational resources, as it enables practitioners to anticipate how search parameters and computational requirements must scale with dataset size to sustain target recall.\par}
+
+\begin{table}[t]
+    \centering
+    \footnotesize
+    \renewcommand{\arraystretch}{1.0}
+    \setlength{\tabcolsep}{2.5pt}
+    \caption{Notations used throughout the paper.}
+    \label{tab:notation}
+    \begin{tabular}{ll}
+        \toprule
+        \textbf{Symbol} & \textbf{Description} \\
+        \midrule
+        $N$ & Number of vectors in the index \\
+        $D$ & Embedding dimensionality \\
+        $\dman$ & Manifold (intrinsic) dimensionality \\
+        $\dper$ & Perceived dimensionality \\
+        $k$ & Number of nearest neighbors returned per query \\
+        $q$ & A query vector \\
+        $d(x,y)$ & Distance between points~$x$ and~$y$ \\
+        $M$ & Maximum out-degree of each node in the graph \\
+        $ef_{\text{construction}}$, $ef_{\text{search}}$ & Beam width at construction, search \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\Paragraph{Core Contributions}
+\begin{itemize}[leftmargin=*]
+    \item We trace the evolution of graph-based ANN indexes and examine the empirical and theoretical evidence underlying the widespread belief that their search cost scales poly-logarithmically with dataset size (Section~\ref{sec:background}).
+    \item We conduct a large-scale experimental study of HNSW and Vamana across eight datasets of up to one billion vectors, revealing a sublinear power law in search cost at fixed recall and an eventual slowdown on two datasets (Section~\ref{sec:scaling_graph}).
+    \item We identify the exploration phase as the dominant component of search cost and develop an experimentally supported hypothesis linking the power law and its eventual slowdown to the evolution of perceived dimensionality with dataset size (Section~\ref{sec:why-a-power-law}).
+    \item \looseness=-1 We formalize a natural model of real-world data and prove lower bounds on search cost for all known graph-based indexes, e.g., HNSW and Vamana. We show that even under idealized construction conditions, poly-logarithmic scaling requires a dataset size at least doubly exponential in manifold dimensionality \mbox{(Section~\ref{sec:theory-power-law})}.
+\end{itemize}
+
+\section{Background}
+\label{sec:background}
+This section traces the evolution of graph-based ANN indexes leading to HNSW and Vamana, the two widely used indexes studied in this paper. We then examine the evidence supporting the belief that their search cost scales poly-logarithmically with dataset size. Table~\ref{tab:notation} summarizes the notation used throughout the paper.
+
+\Paragraph{Randomized Neighborhood Graph}
+The promise of poly-\hspace{0pt}logarithmic scalability in graph-based ANN indexes dates back to the \emph{Randomized Neighborhood Graph} (Randomized NG)~\cite{SNG}, from 1993. By relaxing exactness, it became the first nearest-neighbor index, graph-based or otherwise, to combine poly-logarithmic expected search time, a provable approximation guarantee, and near-linear space.
+Randomized NG partitions the space around each point~$u$ into cones, scans the points within each cone in random order, and connects~$u$ to every point closer to~$u$ than all previously scanned points in that cone. This yields edges in diverse directions and at multiple distance scales, enabling skip-list-like navigation~\cite{skiplist}.
+Search takes expected $O(\log^3 N)$ time and finds a \emph{$(1+\epsilon)$-approximate nearest neighbor}, i.e., a point at most $(1+\epsilon)$ times as far from the query as its true nearest neighbor. 
+
+However, Randomized NG takes quadratic time in~$N$ to build, as it examines every pair of points. Throughout this paper, we term such construction algorithms \emph{exhaustive}. Furthermore, each node has an expected out-degree of~$O(\log N)$, resulting in a space complexity of $O(N\log N)$, whereas ideally we would like space to scale linearly with~$N$. To make matters worse, a constant factor of~$(1/\epsilon)^{D-1}$ inflates both search and space complexities.
+As noted by the authors, the index becomes impractical at dimensionalities as low as~$D=8$ for reasonably tight approximation guarantees (e.g., $\epsilon \le 0.1$)~\cite{SNG}, whereas embedding dimensionalities in modern vector databases are typically in the hundreds or thousands~\cite{jaasaari2025vibe}.
+
+\Paragraph{Sparse Neighborhood Graph} \looseness=-1 To curb the space cost of Randomized NG, the same paper~\cite{SNG} proposes the \emph{Sparse Neighborhood Graph} (SNG). SNG achieves linear space complexity in~$N$ at the expense of forgoing general guarantees on accuracy and search time. SNG is a building block for both Vamana and HNSW, the two main indexes studied in this paper.
+
+SNG also constructs its graph exhaustively, initially considering all other points as candidate neighbors of each point~$u$. In each iteration, it connects~$u$ to its closest remaining candidate~$w$ and then applies a \emph{pruning rule} that discards every remaining candidate~$v$ for which~$w$ is closer to~$v$ than~$u$ is, i.e., $d(w,v)<d(u,v)$. To help visualize this rule, Figure~\ref{fig:graph_constructions}-a shades the region in which~$w$ must lie for~$v$ to be pruned. Intuitively, connecting~$u$ to a node~$w$ in this region eliminates the need for a direct edge to~$v$, since the search can move closer to~$v$ by following the edge to~$w$. This connection and pruning process continues until no candidates remain.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{images/graph_indexes.pdf}
+\Description{Three schematic subfigures. Subfigures (a) and (b) show points u, v, and w in the same positions, with w closer to u than to v, a circle centered at u that passes through v, a solid arrow (an edge) from u to w, and dotted segments from u to v and from w to v marking distances. A gray shaded region inside the circle marks where w prunes the candidate edge from u to v. In (a), for SNG, the region spans from u to v and contains w, so v is hollow (pruned). In (b), for Vamana, the region is smaller, reaching only a distance of d(u,v)/alpha from v, and does not contain w, so v is filled (kept). Subfigure (c) shows a new point u: dashed arrows trace a beam search that hops from an entry point and branches out near u, reaching eight candidates, the entry point included; solid arrows connect u to the three filled ones, and the five hollow ones are pruned.}
+\caption{(a--b)~An existing neighbor~$w$ of~$u$ causes~$v$ to be pruned if~$w$ lies in the shaded region. (c)~Practical indexes apply these same pruning rules to candidates identified by beam search, discarding some (hollow circles) and retaining at most~$M$ neighbors (solid circles).}
+\label{fig:graph_constructions}
+\end{figure}
+
+The resulting out-degree of each node is constant with respect to~$N$ but remains exponential in~$D$, namely~$2^{O(D)}$. To see why, observe that if two of~$u$'s neighbors were less than~$60^\circ$ apart as seen from~$u$, the one closer to~$u$ would have pruned the other. In~$D$ dimensions, at most~$2^{O(D)}$ vectors can have a pairwise angular separation of at least~$60^\circ$~\cite{conway1999sphere}. Since each candidate is compared against at most~$2^{O(D)}$ confirmed neighbors before being selected or pruned, constructing the neighborhood of each node entails~$2^{O(D)}N$ distance computations. Across all nodes, construction thus requires~$2^{O(D)}N^2$ distance computations.
+
+\Paragraph{Exhaustive Vamana} Vamana generalizes SNG by allowing more long-range edges, enabling greedy search to make greater progress toward the target in each hop. To this end, it introduces a parameter~$\alpha \ge 1$~\cite{DiskANN} and discards a candidate neighbor~$v$ of~$u$ only if an already selected neighbor~$w$ of~$u$ is closer to~$v$ than~$u$ is by a factor greater than~$\alpha$, i.e., $\alpha \cdot d(w,v) < d(u,v)$. At~$\alpha = 1$, Vamana is equivalent to SNG~\cite{DiskANN}.
+The parameter~\(\alpha\) ensures that every node other than the query's nearest neighbor $x$ either has an edge to~$x$ or to another point~$y$ that is closer to~$x$ by a factor of at least~\(\alpha\). Each hop thus reduces the distance to the query by roughly a factor of~\(\alpha\) until it falls within a constant factor of the distance between the query and its nearest neighbor.
+As shown in Figure~\mbox{\ref{fig:graph_constructions}-b}, for~$\alpha > 1$, the region in which a neighbor~$w$ of~$u$ rules out a candidate neighbor~$v$ is smaller than in SNG. Vamana therefore tends to prune fewer candidates, increasing the graph's out-degree.
+
+{\emergencystretch=1em For Vamana with an exhaustive construction and~$\alpha>1$, a later work~\cite{indyk2023worst} proves that greedy search reaches an $\left(\frac{\alpha+1}{\alpha-1}+\epsilon\right)$-approximate nearest neighbor in $O\bigl(\log_\alpha \tfrac{\Delta}{(\alpha-1)\epsilon}\cdot(4\alpha)^{\ddbl}\log\Delta\bigr)$ distance computations. Here, $\Delta$ is the \emph{spread} of the dataset, i.e., the ratio of its largest to smallest pairwise distance, and~$\ddbl$ is its \emph{doubling dimension}, a measure of intrinsic dimensionality that is bounded by~$O(D)$ but can be substantially smaller than the embedding dimensionality~$D$. The leftmost logarithmic term accounts for the number of search steps, while the remaining factors account for the number of neighbors examined at each step. When the spread~$\Delta$ grows at most polynomially with~$N$, as it does with high probability for uniformly distributed data and typically does for real-world data~\cite{indyk2023worst}, both logarithmic terms become~$O(\log N)$, yielding a query cost of~$O(\log^2 N)$ distance computations for fixed~$\ddbl$, $\alpha$, and~$\epsilon$.
+However, the higher out-degree increases space complexity back to~$O(N\log N)$, as in Randomized NG. Moreover, by the same reasoning as for SNG, the out-degree bound implies a construction cost of~$O((4\alpha)^{\ddbl} N^2\log\Delta)$ distance computations. These properties make Exhaustive Vamana impractical for real-world use.\par}
+
+\Paragraph{Theoretical State of the Art} More recent theoretical constructions improve the trade-offs among these metrics, achieving logarithmic search time, a $(1+\epsilon)$-approximation guarantee, and linear space, while reducing construction time to~$O(N\log N)$~\cite{harpeled2026road, giliberti2026spread}. However, like their predecessors, they retain an exponential dependence on dimensionality in one or more of their space, construction, and search complexities. Hence, despite these advances, no graph-based ANN index offering all four theoretical guarantees has demonstrated practical performance on real-world, high-dimensional datasets~\cite{SNG, NSSGfu2021high, NSG, harwood2016fanng, HNSW, tauMG}.
+
+\Paragraph{Practical Vamana}
+The practical version of Vamana~\cite{DiskANN} addresses the high space, construction, and search costs of its exhaustive counterpart.\footnote{Our description of graph construction follows Vamana's codebase~\cite{diskann-lib}. We note this distinction to avoid confusion, as the original paper~\cite{DiskANN} describes construction as starting from a random regular graph.} Starting from an empty graph, it inserts one point at a time. Each insertion begins with a beam search on the current graph using the point to be inserted as the query. Rather than considering all other points in the dataset as candidate neighbors for the new point~$u$, as Exhaustive Vamana does, Practical Vamana considers only those visited during the beam search. It then iteratively (1) selects the closest remaining candidate~$w$ as a neighbor of~$u$ and (2) prunes every remaining candidate~$v$ satisfying $\alpha\cdot d(w,v)<d(u,v)$. If the number of neighbors exceeds a maximum out-degree parameter~$M$ after pruning, we only keep the closest~$M$ of these neighbors. Unlike Exhaustive Vamana, it also links each new neighbor of~$u$ back to~$u$, as no previously inserted point could otherwise reach~$u$, and it re-prunes the new neighbor's edges if they exceed $M$. Thus, each node's out-degree is capped at a small constant independent of dataset size and dimensionality, keeping graph space complexity linear in~$N$ and limiting the number of distance computations per node explored during search. Figure~\mbox{\ref{fig:graph_constructions}-c} illustrates the insertion of a new point~$u$. Following the standard literature~\cite{HNSW}, we denote the beam width during construction by~$ef_{\text{construction}}$.
+
+These modifications make Vamana practical but invalidate the assumptions underlying the theoretical search guarantees of its exhaustive counterpart. Consequently, these guarantees may no longer hold. In practice, accuracy for both Practical Vamana and HNSW (described below) is typically measured in terms of \emph{recall}, the fraction of the true nearest neighbors that the search returns. Formally, with~$R$ the set of true~$k$ nearest neighbors and~$R'$ the returned set, recall is defined as $|R\cap R'|/k$.
+
+\looseness=-1 Increasing~$ef_{\text{construction}}$ and~$M$ generally improves recall, as the former allows each node to select neighbors from a larger pool of candidates, while the latter allows it to retain more edges and improve graph connectivity. Both increase construction cost, while increasing~$M$ also increases space consumption and the number of distance computations per node explored during search. Vamana's reference implementation~\cite{diskann-lib} recommends values of~$ef_{\text{construction}}$ between 75 and 400 and~$M$ between 32 and 150, with $ef_{\text{construction}}\ge M$.
+
+To answer a query, Practical Vamana employs beam search as described in Section~\ref{sec:introduct}, with a beam width denoted by~$ef_{\text{search}}$. Unlike~$ef_{\text{construction}}$, $ef_{\text{search}}$ has no default value~\cite{diskann-lib} and is specified at query time. Setting~$ef_{\text{search}}$ involves an inherent trade-off, as increasing it generally improves recall at the expense of more distance computations~\cite{aumuller2020ann}. Henceforth, we refer to the practical version simply as Vamana and its exhaustive counterpart \mbox{as Exhaustive Vamana}.
+
+\begingroup\emergencystretch=1em
+\Paragraph{HNSW} The Hierarchical Navigable Small World (HNSW) index~\cite{HNSW} represents another practical adaptation of SNG. HNSW organizes points into hierarchical layers. This hierarchy plays a role analogous to that of edges spanning different distance scales in Vamana, enabling increasingly fine-grained navigation toward the query before beam search begins at the bottom layer. The bottom layer contains all data points, and each point is independently promoted to the next layer with probability~$1/M$, where~$M$ is the maximum out-degree. Within each layer, HNSW constructs a graph much like Vamana: it inserts points one at a time and identifies candidate neighbors using beam search. Unlike Vamana, it caps each node's out-degree at~$M$ on the upper layers and~$2M$ on the bottom layer~\cite{nmslib}, and it fixes~$\alpha$ to~1, thereby recovering the original SNG pruning rule. The tuning guidelines for~$ef_{\text{construction}}$ and~$M$ are qualitatively similar to those for Vamana~\cite{hnswlib}. Despite maintaining multiple graphs, HNSW retains linear graph space complexity because the expected number of points decreases exponentially across layers. The layers are interconnected through shared points: every point appearing in a given layer also appears in all lower layers, where it maintains separate sets of neighbors that tend to be progressively closer to it due to the increasing density of points. A search starts at the top layer and descends layer by layer, performing greedy search in each upper layer and using the closest point found as the entry point to the next layer. Upon reaching the bottom layer, HNSW performs beam search with a configurable beam width~$ef_\text{search}$. \par\endgroup
+
+The HNSW paper~\cite{HNSW} argues for logarithmic scaling based, in part, on the empirical observation that the beam width required to sustain a fixed recall eventually stabilizes as the dataset grows. However, this observation is based on low-dimensional synthetic data, and the authors acknowledge that whether it generalizes to high-dimensional data remains an open question. Indeed, their largest experiment, on up to 200 million SIFT vectors, already exhibits a superlogarithmic increase in query time. Moreover, the paper claims no guarantees on accuracy.
+
+\begin{table}[t]
+    \centering
+    \footnotesize
+    \renewcommand{\arraystretch}{1.0}
+    \setlength{\tabcolsep}{3pt}
+    \caption{Datasets used throughout the experiments.}
+    \label{table:datasets}
+    \begin{threeparttable}
+    \begin{tabular}{lcccccc}
+        \toprule
+        \textbf{Dataset} & \textbf{Size} & \textbf{Dim.} & \textbf{LID@1M} & \textbf{Type} & \textbf{Metric} & \textbf{Sampled From} \\
+        \midrule
+        \textsc{SIFT} & 1B & 128 & 19.5 & Image & L2 & SIFT1B~\cite{jegou2011searching} \\
+        \textsc{DEEP} & 1B & 96 & 20.5 & Image & L2 & DEEP1B~\cite{babenko2016efficient} \\
+        \textsc{Wiki} & 88M & 768 & 28.1 & Text & L2 & Wiki-all~\cite{wikiall} \\
+        \textsc{SpaceV} & 1B & 100 & 28.4 & Text & L2 & SpaceV1B~\cite{spacev1b, simhadri2022results} \\
+        \textsc{GloVe} & 1.2M & 100 & 32.9 & Text & Angular & WikiGiga 2024~\cite{carlson2025glove, aumuller2020ann} \\
+        \textsc{Rand64} & 4M & 64 & 40.1 & Synthetic & Angular & $\mathrm{Unif}(S^{63})$\tnote{$\ast$} \\
+        \textsc{GIST} & 1M & 960 & 42.1 & Image & L2 & GIST1M~\cite{jegou2010product} \\
+        \textsc{OpenAI} & 2.3M & 1536 & 46.1 & Text & L2 & OpenAI-ArXiv~\cite{openai-arxiv-dataset} \\
+        \bottomrule
+    \end{tabular}
+    \begin{tablenotes}[para,flushleft]
+    \item[$\ast$] Generated by sampling each vector i.i.d.\ from $\mathcal{N}(0,I_{64})$ and normalizing to unit length, which yields a uniform distribution on~$S^{63}$.
+    \end{tablenotes}
+    \end{threeparttable}
+\end{table}
+
+\Paragraph{Poly-Logarithmic Scalability Claims}
+As we have seen, neither Practical Vamana nor HNSW provides rigorous guarantees on search complexity or accuracy. Nevertheless, the widespread belief in poly-logarithmic search complexity for these indexes and related graph-based approaches~\cite{malkov2012scalable, malkov2014approximate, malkov2016growing, NSG, NSSGfu2021high, tauMG, alphaCG, hezel2023fast, dehghankar2025henn}
+has shaped practitioners' expectations, with vendor documentation and technical guides routinely describing logarithmic search cost as an inherent property of these indexes~\cite{elastic-labs-knn, milvus-index, opensearch-knn-tuning, pinecone_hnsw, redis-hnsw-blog, weaviate-vectorindex}.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\columnwidth]{images/hnswnmslib_fixed_setup_dc_err_vs_size_all.pdf}
+    \Description{Two stacked line charts over dataset size, with one line per search beam width value. The top chart shows distance computations per query increasing as the dataset grows; the bottom chart shows recall decreasing.}
+    \caption{At fixed search beam width, search cost per query increases (top) while recall declines (bottom) as the data grows.}
+    \label{fig:hnsw_fixed_setup}
+\end{figure}
+
+Standard ANN benchmarks offer little evidence to test these claims, as they typically measure recall--cost trade-offs at a single dataset size~\cite{aumuller2020ann, jaasaari2025vibe, simhadri2024results, wang2021comprehensive}. While some studies measure how search cost grows with dataset size at fixed recall~\cite{li2020approximate, manohar2024parlayann}, each of their scaling experiments is limited to a single dataset, a single build configuration, and a single, modest recall target (80\%). Moreover, these studies aim to compare the relative scalability of competing indexes rather than characterize their scaling behavior. Thus, despite the widespread adoption of graph-based indexes, it remains poorly understood how and why their search cost grows with dataset size.
+
+\looseness=-1 Even if the theoretical bounds established for Randomized NG or Exhaustive Vamana were to extend to Vamana or HNSW, they would still offer limited insight into practical scalability. The fundamental issue is that their bounds on search cost characterize scaling with~$N$ while treating dimensionality as fixed. In practice, however, the perceived dimensionality of a dataset can increase substantially with~$N$ before converging to the manifold dimensionality (Section~\ref{sec:why-a-power-law}), a process that may require exceptionally large datasets. Given the exponential dependence of search complexity on dimensionality, scaling behavior at practical dataset sizes may therefore differ substantially from that suggested by the asymptotic dependence on~$N$ alone. In the following sections, we bridge the gap between theoretical and practical scalability.
+
+\section{How Graph-Based Indexes Scale}
+\label{sec:scaling_graph}
+
+In this section, we empirically study how query cost scales as data grows. We focus on HNSW and Vamana, the most widely used graph-based ANN indexes~\cite{milvus-index, pan2024survey}.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.995\textwidth]{images/hnswnmslib_diskann_fixed_error_distance_vs_size_7col.pdf}
+    \Description{A row of log-log line plots, one per dataset, showing distance computations per query versus dataset size at several fixed recall levels. In every subfigure the curves form nearly straight lines, consistent with a sublinear power law.}
+    \caption{At fixed recall, search cost generally follows a sublinear power law in dataset size, with some datasets exhibiting a slowdown in growth at larger scales. 
+    }
+    \label{fig:hnsw_faiss_scale}
+\end{figure*}
+
+\Paragraph{Experimental Setup}
+\looseness=-1 All experiments in the paper follow the setup described below. We begin by deduplicating each dataset in Table~\ref{table:datasets}. Duplicate points account for up to 3\% of the entries in some datasets and can be readily identified using exact lookup techniques such as hashing, so removing them allows us to focus on nearest neighbor search. To simulate data growth, we then draw uniformly random subsets of increasing sizes from each dataset, up to each full dataset size. We shuffle each subset before index construction.
+
+When a dataset provides a canonical query set, we use it as our query workload. Otherwise, we reserve 10,000 uniformly sampled points as queries. In both cases, the queries are disjoint from the points over which the index is built. To compute the true nearest neighbors for each query (i.e., its ground truth), we perform an exact search by scanning the entire dataset. We then also execute the query using the index and compare the returned results against the ground truth to compute recall.
+We measure query cost in terms of the number of distance computations (\emph{dc}) per query as this is the dominant cost in in-memory graph traversal~\cite{NSG, yang2025effective, gao2023high}.
+By so doing, we avoid conflating algorithmic performance with implementation idiosyncrasies.
+
+Our server runs Ubuntu 24.04 and has an AMD EPYC 9654 processor and 755\,GiB of memory. The processor has 96~cores, 192 hardware threads, and 384\,MiB of L3 cache. Each core has a 32\,KiB L1 data cache and a 1\,MiB L2 cache. We use the HNSW implementation in \texttt{hnswlib}~\cite{hnswlib} and the in-memory Vamana implementation in DiskANN~\cite{diskann-lib}. We extend both implementations to count all distance computations during construction and search.
+
+\Paragraph{\raisebox{\baselineskip}[0pt][0pt]{\hypertarget{exp:recall-degradation}{}}Experiment 1: Recall Degradation}
+\label{sec:det_recall}
+Our first experiment verifies a known phenomenon: when index parameters are held fixed, recall degrades as the dataset grows~\cite{duan2025pgtuner, groh2023ggnn, manohar2024parlayann, singh2021freshdiskann, zhao2026grab}.
+We run this experiment on HNSW, building the index with $ef_\text{construction}=200$ and~$M=32$ and searching for the~$k=10$ nearest neighbors. Each column in Figure~\ref{fig:hnsw_fixed_setup} shows results for a different dataset (the remaining datasets in Table~\ref{table:datasets} exhibit similar behavior). The top and bottom rows measure the average distance computations and recall per query, respectively. Each curve corresponds to a different fixed search beam width~$ef_\text{search}$.
+
+Across all datasets and beam widths, recall declines while the number of distance computations per query increases with dataset size~$N$. Intuitively, as the dataset grows while the maximum out-degree remains fixed, sustaining the same recall typically requires exploring more paths through the graph. At a fixed beam width, newly discovered candidates can replace previously expanded ones, allowing the search to explore more nodes and increasing search cost. However, as more paths compete for the limited space in the candidate list of beam search, newly discovered candidates are also increasingly likely to displace unexpanded ones, cutting off paths to true nearest neighbors and thereby reducing recall.
+
+\Paragraph{Experiment 2: The Impact of Fixing Recall}
+\label{sec:query_cost}
+To prevent recall from deteriorating as the dataset grows, the standard practice is to increase the beam width and remeasure recall until the target is met~\cite{manohar2024parlayann, turbopuffer2024recall, chatzakis2025darth}. This raises a natural question: \emph{how does query cost scale with dataset size when recall is held fixed?}
+
+{\emergencystretch=1em Figure~\ref{fig:hnsw_faiss_scale} reports the average number of distance computations per query across a grid of datasets (rows), build settings (columns), and fixed recall targets (curves). To hold recall fixed, we use binary search to find the smallest value of~$ef_{\text{search}}$ that attains a given average recall target. For the substantially larger \textsc{SIFT}, \textsc{DEEP}, and \textsc{SpaceV} datasets, we cap data size at 100M points to restrict the overall experimental runtime to one week. The four leftmost columns show results for HNSW and the four rightmost for Vamana. For each index, we vary the maximum out-degree~$M\in\{32, 64\}$ and the construction beam width~$ef_{\text{construction}}\in\{200, 400\}$ across the four columns, in line with construction setups of \mbox{prior work~\cite{aguerrebere2023similarity, anand2025graph, aumuller2020ann, roarGraphOOD, gou2025symphonyqg, sehgal2025navix}}.\par}
+
+On the log-log axes in Figure~\ref{fig:hnsw_faiss_scale}, most curves are approximately linear as the dataset grows, indicating that query cost follows a \textbf{\emph{sublinear power law}}, $\text{dc}\propto N^c$ with~$0<c<1$.
+{\emergencystretch=1em These results challenge the logarithmic folklore from Section~\ref{sec:introduct}. Under poly-logarithmic scaling, the curves in Figure~\ref{fig:hnsw_faiss_scale} would bend downward rather than~\mbox{remain}~straight.\par}
+
+\Paragraph{Factors Affecting the Scaling Exponent} We estimate the exponent~$c$ via linear regression in log-log space and report the fitted slope at the right end of each curve in Figure~\ref{fig:hnsw_faiss_scale}. Several factors influence~$c$. First, the exponent increases with the recall target. Intuitively, higher recall targets require discovering more of the hardest-to-reach nearest neighbors, which become disproportionately expensive to find as~$N$ grows. Second, higher values of~$ef_{\text{construction}}$ and~$M$ generally reduce~$c$. Both improve graph connectivity, increasing the likelihood that a node has an edge leading toward one of the query's nearest neighbors. Such edges allow the search to avoid the increasingly expensive detours required to discover the hardest-to-reach nearest neighbors.
+
+We also varied~$k\in\{1, 5, 10, 20\}$ and found that increasing~$k$ shifts the curves slightly upward without appreciably affecting their slopes. We attribute this roughly constant multiplicative overhead to the fact that the search for the closest neighbor already encounters many of the remaining~$k-1$ nearest neighbors along the way. Retrieving more nearest neighbors therefore incurs little additional cost and has little impact on scalability. We report results only for~$k=10$.
+
+\Paragraph{Testing the Power Law} To assess how well the observed power law captures the growth in search cost, we compare its fit against that of a poly-logarithmic model. We fit a power law model, $a_1N^c$, and a poly-logarithmic model, $a_2\log^b N$, to each curve in Figure~\ref{fig:hnsw_faiss_scale}, optimizing~$a_1$, $a_2$, $b$, and~$c$ separately for each curve. Motivated by the theoretical bounds in Section~\ref{sec:background}, which range up to~$\log^3 N$, we first restrict~$b$ to the interval~$[0,3]$. Across the 160 curves for \textsc{SIFT}, \textsc{DEEP}, \textsc{GloVe}, \textsc{Rand64}, and \textsc{GIST} in Figure~\ref{fig:hnsw_faiss_scale}, the power law model achieves an average root-mean-square relative error (RMSE)~\cite{chaudhuri2001robust} of 1.7\% (median 1.5\%), compared to 21.4\% (median 17.1\%) for the poly-logarithmic model, and fits better on 155 of the 160 curves. Even if we allow any~$b\in[0,\infty)$, the poly-logarithmic model's average RMSE drops to 3.7\% (median 3.6\%), still more than twice that of the power law model, which continues to fit better on 134 of~the~160~curves.
+
+That said, we also observe exceptions to the sublinear power law. For \textsc{Wiki} and \textsc{SpaceV}, some curves in Figure~\ref{fig:hnsw_faiss_scale} drift slightly below their fitted power laws. A similar but less pronounced drift appears for \textsc{OpenAI}. Across these three datasets, the power-law model achieves a mean RMSE of 5.7\% (median 5.5\%), compared to 11.2\% (median 5.4\%) for the poly-logarithmic model with~$b\in[0,3]$ and 3.8\% (median 3.5\%) with~$b\in[0,\infty)$. These mixed results warrant experiments at larger dataset sizes to determine whether the observed drift becomes more pronounced. While \textsc{Wiki} and \textsc{OpenAI} already use their full base datasets, \textsc{SpaceV} can grow by another order of magnitude. We explore this next.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\columnwidth]{images/diskann_billion_fixed_error_dc_vs_size_k10.pdf}
+    \Description{Log-log line plot of distance computations versus dataset size up to one billion points for the SIFT, DEEP, and SpaceV datasets. The SIFT and DEEP curves stay straight throughout, while the SpaceV curve flattens as the dataset grows.}
+    \caption{At fixed recall, power-law growth persists to billion scale on \textsc{SIFT} and \textsc{DEEP} but slows on \textsc{SpaceV}.}
+    \label{fig:billion-scale-test}
+\end{figure}
+
+\Paragraph{Experiment 3: Scaling with Larger Data}\label{sec:billion_scale}
+{\fulllast \looseness=-1 The \textsc{SIFT}, \textsc{DEEP}, and \textsc{SpaceV} datasets each have a base collection size of one billion points. At that scale, the index for a single configuration occupies hundreds of GBs of memory and can take days to build. We therefore choose one representative configuration ($ef_{\text{construction}}=200$, $M=32$) and repeat the experiment with Vamana. Figure~\ref{fig:billion-scale-test} shows that on \textsc{SIFT} and \textsc{DEEP}, the same sublinear power law continues to hold as the data grows. The query cost of \textsc{SpaceV}, however, behaves differently: its slope decreases as the dataset grows. The findings from this section raise two fundamental questions. Why does query cost follow a sublinear power law across most datasets? And why does this power law begin to break down at scale for others?\par}
+
+
+\section{The Anatomy of Query Cost}
+\label{sec:why-a-power-law}
+
+In the previous section, we observed that, at fixed recall, query cost grows according to a sublinear power law for most datasets, though for a few datasets (\textsc{Wiki} and \textsc{SpaceV}), the growth rate slows down at larger dataset sizes. In this section, we hypothesize that both behaviors are driven by how the dimensionality of the data evolves with dataset size. Our hypothesis suggests that the slowdown observed for \textsc{Wiki} and \textsc{SpaceV} is not specific to these datasets; rather, we would expect to observe a similar slowdown in the other datasets if they could be scaled to sufficiently large sizes beyond those available in public dataset repositories. We begin by identifying the bottleneck in beam search and then examine how dimensionality affects it.
+
+\Paragraph{Identifying the Bottleneck}
+\looseness=-1 We observe that beam search in graph-based indexes proceeds in two distinct phases. The \emph{navigation phase} travels from the graph's entry point toward the query's neighborhood, moving steadily closer to the query with each hop across the graph~\cite{HNSW, wang2021comprehensive}. The \emph{exploration phase} then searches more broadly around this neighborhood, exploring the neighbors of candidates discovered but not pursued during the navigation phase. The exploration phase typically involves moving farther away from the query to discover nearby neighbors that the initial search missed, continuing until no further useful progress can be made.
+
+\looseness=-1 Figure~\ref{fig:sphere-caps}-a illustrates the exploration phase around a query~$q$. The solid circle represents the \emph{$k$NN\nobreakdash-hyperball}: a multidimensional ball centered at the query point~$q$, with radius~$r_k$ equal to the distance from~$q$ to its $k$\nobreakdash-th nearest neighbor. The stars represent the~$k$ nearest neighbors. As shown, discovering the~$k$ nearest neighbors may require taking a roundabout path through points outside the $k$NN\nobreakdash-hyperball before returning inside it.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.98\columnwidth]{images/sphere_overlap.pdf}
+    \Description{Four panels. Panel (a) shows the kNN-hyperball around a query q, a ball of radius r_k containing four nearest neighbors drawn as stars, surrounded by other points of the neighborhood; thin lines connect the points as the edges of the graph. A dotted line from q to a nearest neighbor on the ball's surface marks the radius. A path of solid arrows, whose first arrow fades in from outside the drawn neighborhood, enters the ball and reaches one of the nearest neighbors. This neighbor has no edge to another nearest neighbor, so the path continues on a roundabout route that leaves the ball through two outside points and returns into it. Panel (b), above panel (c), isolates two overlapping circles of equal radius, the kNN-hyperball of q and the dashed hyperball of a node u outside it, with their intersection shaded; dotted lines mark the two radii, and a solid arrow leads from u to a nearest neighbor inside the intersection. Panel (c) shows two spheres with the same radii and the same distance between their centers, with their lens-shaped intersection shaded. Panel (d) plots the fraction of the node's hyperball inside the intersection against dimensionality on a logarithmic axis, for a distance of 1.25 r_k between q and u; the curve falls steadily from about 38 percent at dimensionality 1 to below 0.01 percent at dimensionality 32.}
+    \caption{(a)~Beam search reaches the nearest neighbors of~$q$ through a roundabout path that leaves the $k$NN\nobreakdash-hyperball and reenters it. \mbox{(b--c)}~For a node~$u$ whose dashed hyperball has radius~$\rho$, the intersection covers a smaller fraction of this hyperball in 3D than in 2D. (d)~The overlap percentage keeps shrinking as dimensionality grows, shown here for~${\rho=r_k}$~and~${d(q,u)=1.25\,r_k}$.}
+    \label{fig:sphere-caps}
+\end{figure}
+
+We use a simple rule of thumb to identify the transition from the navigation phase to the exploration phase. As long as the search is moving closer to the query with each hop, we consider it to be in the navigation phase. The first hop that moves farther away from the query marks the beginning of the exploration phase. While this is only a heuristic, the experiment in Figure~\ref{fig:explore-box} shows that it provides a meaningful distinction.
+
+{\fulllast In this experiment, we measure the distances between the nodes visited during beam search and the query as we increase the dataset size on the x-axis. The y-axis normalizes these distances by the radius~$r_k$ of the query's $k$NN\nobreakdash-hyperball, such that the horizontal line at~1 on the y-axis marks the hyperball's surface. We use HNSW and fix recall at 95\% using the same setup as Experiment~\hyperlink{exp:recall-degradation}{1} in Section~\ref{sec:scaling_graph}. Each boxplot summarizes measurements across 10{,}000 queries, showing the median and 5th, 25th, 75th, and \mbox{95th percentiles}. \par}
+
+{\fulllast \looseness=-1 Figure~\ref{fig:explore-box} illustrates the results over \textsc{SIFT}, \textsc{DEEP}, and \textsc{GloVe}. As expected, the entry point from which beam search begins is typically farthest from the query, as indicated by the hatched orange box plots consistently appearing highest. The navigation phase then brings the search progressively closer to the query. We refer to the node from which the search first moves farther away from the query as the \emph{transition point}, marking the end of the navigation phase and the beginning of the exploration phase. Remarkably, across all datasets and dataset sizes, the filled blue box plots cluster around the horizontal line at~$d(u,q)/r_k=1$, indicating that the transition point typically lies inside or near the surface of the $k$NN\nobreakdash-hyperball. In other words, by the end of the navigation phase, the search has typically either discovered one of the true~$k$ nearest neighbors or reached their immediate vicinity. During the exploration phase, the search moves farther away from the query to explore alternative paths, yet remains close to the hyperball, as indicated by the hollow green box plots lying consistently just above the horizontal line. The experiment thus validates our heuristic: despite its simplicity, it separates beam search into two phases that serve different purposes. The behavior of each phase is consistent across all other datasets and dataset sizes, motivating us to study the two phases~\mbox{separately}.\par}
+
+Next, we investigate how the cost of beam search is distributed between the two phases. Across all benchmarks in Figures~\ref{fig:hnsw_faiss_scale} and~\ref{fig:billion-scale-test}, we measure the fraction of search cost spent in each phase. We find that the exploration phase consistently dominates the cost of beam search. It accounts for a median of 85\% of all distance computations at 90\% recall, 91\% at 95\% recall, 95\% at 97.5\% recall, and 97\% at 99\% recall. Thus, the exploration phase is the primary performance bottleneck of beam search, and its dominance increases with recall.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.98\columnwidth]{images/explore_box_sizes_r95.pdf}
+    \Description{Three box plots, one per dataset (SIFT, DEEP, GloVe), over dataset size on a logarithmic axis. The vertical axis, also logarithmic, is the distance from the query to a node divided by the distance to the query's k-th nearest neighbor, with a horizontal line at 1. At each size there are three boxes: the entry point, between about 1.5 and 3; the transition point, centered on the line at 1; and the exploration phase, around 1.3. The second and third boxes stay at the same height as the dataset grows, while the first one rises on SIFT and DEEP.}
+    \caption{At every dataset size, beam search starts far from the $k$NN\nobreakdash-hyperball, reaches its surface at the transition point, and stays near it during the exploration phase. $d(u,q)$ is the distance from a visited node~$u$ to the query~$q$.}
+    \label{fig:explore-box}
+\end{figure}
+
+\Paragraph{Impact of Dimensionality} {\fulllast \looseness=-1 The exploration phase is expensive due to the high dimensionality of vector datasets. To visualize this, consider a node~$u$ visited during the exploration phase that lies outside the $k$NN\nobreakdash-hyperball. Let us construct a 2D hyperball centered at~$u$ with a radius~$\rho$ equal to the distance to $u$'s farthest neighbor, as illustrated in \mbox{Figure~\ref{fig:sphere-caps}-b}. The extent to which this hyperball overlaps with the query's $k$NN\nobreakdash-hyperball provides a geometric indication of how likely an outgoing edge from~$u$ is to lead into the $k$NN\nobreakdash-hyperball.\par}
+
+{\fulllast The key geometric observation is that the volume of the overlap relative to the volume of the hyperball centered at~$u$ decreases with higher dimensionality. For instance, if we replace the two overlapping circles in \mbox{Figure~\ref{fig:sphere-caps}-b} with spheres of the same radii and keep their centers at the same distance, the overlap accounts for a smaller fraction of the sphere centered at~$u$ (\mbox{Figure~\ref{fig:sphere-caps}-c}). As we add more dimensions, this fraction continues to decrease (\mbox{Figure~\ref{fig:sphere-caps}-d}). \mbox{Figure~\ref{fig:sphere-caps}-d} sets the distance between~$q$ and~$u$ to~$1.25\,r_k$, which roughly matches the average distance between the query and nodes visited during the exploration phase in Figure~\ref{fig:explore-box}. Intuitively, in higher dimensions, there are more directions in which an outgoing edge can lead, but a smaller fraction of these directions lead back into the $k$NN\nobreakdash-hyperball. Yet practical graph-based indexes cap each node's out-degree at a small constant. Consequently, the probability of encountering an edge leading toward the query's nearest neighbors can be exponentially small in dimensionality, forcing the search to visit exponentially many nodes during the exploration phase before finding such an edge.\par}
+
+\Paragraph{Measuring Perceived Dimensionality} Our core observation in this section is that the effective dimensionality of vector datasets grows with dataset size, causing the exploration phase to become increasingly expensive. Recall from Section~\ref{sec:introduct} that data points are typically assumed to lie on a manifold whose intrinsic dimensionality is lower than that of the embedding space~\cite{fefferman2016testing, goodfellow2016deep, cheng2025emergence}. Figure~\ref{fig:local-uniformity}\nobreakdash-a, for instance, illustrates a dataset sampled from a two-dimensional manifold embedded in three-dimensional space. We distinguish between two notions of dimensionality of this manifold. The first is the manifold dimensionality, denoted by~$\dman$, which reflects the number of degrees of freedom of the underlying manifold and remains fixed as the dataset grows. The second is the perceived dimensionality, denoted by~$\dper$, which reflects how much of the manifold's geometry is revealed by the points observed so far. Initially, when the dataset is empty, $\dper = 0$. As more points are inserted, the manifold becomes increasingly well sampled, causing~$\dper$ to grow gradually until it converges toward~$\dman$.
+
+{\fulllast The crux of our hypothesis is that search difficulty is governed by perceived dimensionality rather than manifold dimensionality. As~$\dper$ increases, the curse of dimensionality becomes more pronounced, reducing the probability that any node along the search path has an edge to one of the query's nearest neighbors. Consequently, the search must traverse more nodes before finding such an edge. As $\dper$ approaches~$\dman$, however, its growth slows down, so finding such an edge still becomes increasingly difficult but at a slower rate.\par}
+
+\looseness=-1 To measure this phenomenon, we examine how the perceived dimensionality of the data evolves as the dataset grows, with the goal of relating this evolution to the growth in search cost. We quantify perceived dimensionality using local intrinsic dimensionality (LID)~\cite{houle2017local,amsaleg2015lid,aumuller2021lid}, a widely used measure of the dimensionality of the neighborhood surrounding a given point. In essence, LID captures how quickly the number of nearby points grows as the neighborhood radius increases. This growth rate reflects dimensionality because the volume of a $d$-dimensional ball grows proportionally to~$r^d$. For roughly uniformly distributed data, doubling the radius therefore increases the expected number of points by factors of 2, 4, and 8 in one, two, and three dimensions, respectively. Crucially, LID allows us to estimate the dimensionality exhibited by the available sample of points, even when the full dimensionality of the underlying manifold is not yet apparent. This makes it a natural measure of perceived dimensionality as the dataset grows.{\emergencystretch=1em\par}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.98\columnwidth]{images/lid_medians_query_3k.pdf}
+    \Description{Line chart of median local intrinsic dimensionality versus dataset size on a logarithmic axis, one curve per dataset, each with a shaded band marking the 25th to 75th percentiles. Most curves rise roughly linearly with the logarithm of dataset size, while two curves flatten at larger sizes.}
+    \caption{LID grows roughly with $\log N$ on most datasets (the sparse regime) and stops growing on two (the dense regime).
+}
+    \label{fig:lid_main}
+\end{figure}
+
+\looseness=-1 Figure~\ref{fig:lid_main} examines how LID, our measure of perceived dimensionality, evolves with dataset size. We estimate LID using the maximum-likelihood estimator~\cite{levina2004maximum,aumuller2021lid} across all queries of each dataset. As in Section~\ref{sec:scaling_graph}, the queries come from each dataset's canonical query set or, when it has none, from points held out of the dataset. The lines represent the median LID, while the shaded bands span the 25th to 75th percentiles, illustrating how perceived dimensionality varies across queries. The figure shows how LID evolves with~$N$ for three values of~$k$, where~$k$ is the number of nearest neighbors whose distances from the query are used to estimate LID. Unlike our search experiments, which typically aim to retrieve a small set of nearest neighbors (e.g., $k=10$), this experiment aims to characterize the geometry of the broader neighborhood surrounding the query. We therefore use substantially larger values of~$k$, ranging from 500 to 8{,}000. This allows us to obtain more stable estimates~\cite{amsaleg2015lid,amsaleg2022tight} and investigate whether the observed trends in perceived dimensionality hold across different neighborhood sizes.
+
+For most datasets (\textsc{SIFT}, \textsc{DEEP}, \textsc{GloVe}, \textsc{GIST}, and \textsc{Rand64}), LID grows approximately logarithmically with~$N$, appearing as a straight line when plotted against a logarithmic x-axis. This finding has an intuitive explanation: resolving the structure of a $d$-dimensional manifold requires a number of points that grows \mbox{exponentially} with~$d$~\cite{niyogi2008finding}. Intuitively, improving the sampling resolution by a factor of two along each of~$d$ dimensions requires approximately~$2^{d}$ times as many points. Consequently, as the dataset grows, its increasingly dense sampling reveals more of the manifold's underlying dimensions, causing LID to rise at a logarithmic rate. These five datasets sample their manifolds so sparsely that their perceived dimensionality is still growing toward the manifold dimensionality. We say that they are in the \emph{sparse regime}.
+
+{\emergencystretch=1em \looseness=-1 The exceptions in Figure~\ref{fig:lid_main} are \textsc{OpenAI}, \textsc{Wiki}, and \textsc{SpaceV}. \textsc{OpenAI}'s LID continues to increase, but at a gradually diminishing rate, whereas the LID of \textsc{Wiki} and \textsc{SpaceV} initially increases before plateauing and even declining slightly. This decline suggests that perceived dimensionality, as measured by LID, can sometimes overshoot the manifold dimensionality. Consider, for instance, the two-dimensional manifold in Figure~\ref{fig:local-uniformity}\nobreakdash-a. With sufficiently few data points, the $k$NN\nobreakdash-hyperball around~$q$ would be large enough to capture the manifold's curvature in three-dimensional space, potentially yielding a LID greater than two. As the dataset grows, the hyperball shrinks, the manifold appears increasingly flat, and the estimated LID approaches two.\footnote{\textsc{SpaceV} consists of embeddings of web pages, among which near-duplicates are common~\cite{broder1997syntactic, fetterly2003evolution, manku2007detecting}. As the dataset grows, such near-duplicates account for an increasing fraction of a query's~$k$ nearest neighbors. To the extent that these near-duplicates vary along only a few independent dimensions, their increasing prevalence may also contribute to the observed decline in LID.} \textsc{Wiki} and \textsc{SpaceV} appear to sample their manifolds densely enough that their perceived dimensionality no longer increases. Thus, both datasets enter the \emph{dense regime} over the course of the experiment. \textsc{OpenAI} appears to be transitioning from the sparse to the dense regime.
+
+\looseness=-1 Notably, \textsc{Wiki} and \textsc{SpaceV} are also the datasets that deviate from the sublinear power law in Figure~\ref{fig:hnsw_faiss_scale} (Section~\ref{sec:scaling_graph}), and \textsc{OpenAI} is the one that begins to show a fainter drift, corroborating the connection between the growth rate of LID and the scalability of beam~search. The results remain consistent across the three values of~$k$. Quantitatively, between consecutive dataset sizes in Figure~\ref{fig:hnsw_faiss_scale}, the growth rates of LID and of query cost averaged over index configurations and recall targets have a Pearson correlation~\cite{han2012datamining} of~0.75, 0.76, and~0.73 for~$k=500$, $2{,}000$, and~$8{,}000$, respectively, indicating a strong positive linear relationship between the two growth rates.\par}
+
+\Paragraph{Hypothesis (Search Cost Regimes)} {\emergencystretch=1em Based on the empirical findings made so far, we now formulate a hypothesis connecting the scalability of beam search to the size of the data and the dimensionality of the manifold. Let~$T(N,\dman)$ denote the cost of graph-based search at fixed recall, where~$N$ is the dataset size and~$\dman$ is the manifold dimensionality. We \mbox{hypothesize}~that
+\[
+  T(N,\dman)\;\ge\;N^{\,\Omega\left(\min\left\{1,\;\dman/\log N\right\}\right)}.
+\]}This lower bound characterizes two distinct regimes as the dataset size grows relative to the manifold dimensionality:
+\begin{itemize}[leftmargin=*, nosep, topsep=1pt]
+\emergencystretch=1em
+  \item \emph{Sparse regime:} When~$N$ is at most exponential in~$\dman$ (i.e., $N=2^{O(\dman)}$, so that $\dman/\log N=\Omega(1)$), search cost grows at least polynomially with~$N$ (i.e., $N^{\Omega(1)}$). This growth is consistent with our empirical findings of a sublinear power law.
+  \item \emph{Dense regime:} When~$N$ becomes substantially larger than exponential in~$\dman$ (i.e., $N=2^{\omega(\dman)}$, so that $\dman/\log N=o(1)$), the lower bound becomes subpolynomial in~$N$, but remains exponential in~$\dman$ (i.e., $2^{\Omega(\dman)}$). Thus, subpolynomial search cost becomes possible, although poly-logarithmic search is not necessarily achievable.
+\end{itemize}
+We propose this hypothesis based on the real-world data studied in the paper. We do not claim that this hypothesis holds for every conceivable data distribution. We formalize conditions underlying real-world data under which the hypothesis holds in Section~\ref{sec:theory-power-law}.
+
+\Paragraph{Corollary: Necessary Condition for Poly-Logarithmic Search} Substituting $N=2^{2^{\Theta(\dman)}}$ into the hypothesis's lower bound yields $2^{\Omega(\dman)}=(\log N)^{\Omega(1)}$, i.e., the bound becomes poly-logarithmic in~$N$. Poly-logarithmic search is therefore possible only once~$N$ is at least doubly exponential in~$\dman$, which we call the \emph{super-dense regime}. This condition is necessary but not sufficient.{\emergencystretch=1em\par}
+
+\Paragraph{Discussion} The intuition behind this hypothesis is that the probability of an explored edge reaching the query's $k$NN neighborhood decreases exponentially with the dimensionality perceived from the data. In the sparse regime, this dimensionality grows logarithmically with~$N$, causing the probability of reaching the neighborhood to decrease polynomially and requiring at least $N^{\Omega(1)}$ node explorations.
+As the dataset becomes denser, its perceived dimensionality approaches~$\dman$, and the dimensionality-dependent lower bound on the cost of the exploration phase approaches $2^{\Omega(\dman)}$. This bound is subpolynomial in~$N$ once~$N$ becomes substantially larger than exponential in~$\dman$, but rules out poly-logarithmic search unless~$N$ is at least doubly exponential in~$\dman$.{\emergencystretch=1em\par}
+
+This hypothesis helps reconcile existing theoretical analyses with empirical observations. Existing analyses that establish poly-logarithmic search complexity typically treat dimensionality as fixed, without accounting for how much data is needed before this asymptotic behavior becomes apparent. Our hypothesis suggests that these analyses may correctly characterize the eventual scaling of search cost, but that reaching a regime where poly-logarithmic search is even possible can require exceptionally large datasets. At realistic dataset sizes, search may still operate in the sparse or dense regime, explaining why empirical search cost often grows substantially faster than poly-logarithmically.
+
+\section{Theoretical Analysis}
+\label{sec:theory-power-law}
+
+Sections~\ref{sec:scaling_graph} and~\ref{sec:why-a-power-law} empirically demonstrated that, at fixed recall, search cost grows as a sublinear power law in the sparse regime and exhibits slower growth in the dense regime.
+Section~\ref{sec:why-a-power-law} attributed both behaviors to the exploration phase and hypothesized that its cost grows at least polynomially in~$N$ in the sparse regime and at least exponentially in the manifold's dimension~$\dman$ in the dense regime.
+We now establish these lower bounds analytically under a natural model of real-world data, without \mbox{relying}~on~\mbox{empirical observations}.\emergencystretch=1em
+
+\Paragraph{Analyzed Indexes and Search Algorithms}
+We focus our analysis on SNG~\cite{SNG}, as its design underlies other existing graph-based indexes (as discussed in Section~\ref{sec:background}).
+At the end of this section, we extend our analysis beyond SNG to other graph-based indexes (e.g., HNSW~\cite{HNSW} and Vamana~\cite{DiskANN}).
+Specifically, we consider the exhaustive construction of SNG, which considers connecting every pair of points, then applying the pruning rule (Section~\ref{sec:background}).
+Under this construction, SNG is equivalent to Exhaustive Vamana with~\mbox{$\alpha=1$} and to the bottom layer of Exhaustive HNSW.
+The exhaustive construction incurs a $\Theta(N^2)$ construction cost, which practical implementations reduce by restricting the candidate neighbors of each newly inserted node to those discovered through beam search.
+Our analysis applies to any possibly randomized search procedure, including beam search, that starts from an entry point chosen independently of the data and the query,\footnote{If the entry point depends on the data, our lower bound on discovering even one of the query's~$k$ nearest neighbors still holds for exhaustive construction of single-layer graphs. This includes Vamana, where the entry point is the medoid, i.e., the data point closest on average to all others~\cite{DiskANN}.} and discovers the outgoing edges of a node only by \emph{expanding} it.
+Each node expansion incurs one distance computation per outgoing edge.
+
+\Paragraph{Local Uniformity Model}
+We adopt the standard assumption that data points and queries are distributed on a manifold with approximately uniform density within local neighborhoods~\cite{levina2004maximum,prokhorenkova2020graph,mcinnes2018umap,houle2017local,ma2025graph}.
+Globally, real-world data typically lies on a complex manifold with varying density, as depicted in Figure~\ref{fig:local-uniformity}\nobreakdash-a.
+Locally, however, this density is expected to vary only gradually, as embedding models map semantically similar items to nearby vectors.
+In other words, within a sufficiently small neighborhood of a query, the density of the data is nearly constant, and the underlying manifold is nearly flat, as illustrated in Figure~\ref{fig:local-uniformity}{\nobreakdash-}b.
+We refer to this model as the \emph{local uniformity model}.
+Next, we show how we use the properties of this model in our high-level proof strategy.
+We then formally define the exact properties of this model.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=1\columnwidth]{images/local_uniformity.pdf}
+    \Description{Two panels. Panel (a) shows a closed curved surface in three dimensions, a warped torus, covered with data points whose density varies smoothly: dense around the query point q and sparse far from it. A small highlighted patch surrounds q. Panel (b) zooms into that patch in cross-section: the manifold is a gently curved line through q with evenly spaced points inside a ball of radius r-star around q. A much larger dashed ball of radius tau, the reach, rests on the manifold and touches it only at q.}
+    \caption{(a)~The data is not necessarily globally uniform on the entire manifold. (b)~However, within distance~$r^*$ of~$q$, at most a constant fraction of the reach~$\tau$, the manifold is nearly flat and the data is approximately uniform.}
+    \label{fig:local-uniformity}
+\end{figure}
+
+\Paragraph{High-Level Proof Strategy}
+\looseness=-1 We lower-bound the cost of the exploration phase by showing that it grows at least exponentially with the dimensionality of the manifold,~$\dman$, i.e., at least~$\exp(\Theta(\dman))$.
+We then characterize this lower bound in terms of~$N$, showing that it is polynomial in the sparse regime and subpolynomial in the dense regime.
+To this end, we first observe that expanding a node whose degree is exponential in~$\dman$ requires exponentially many distance computations, immediately establishing the desired lower bound.
+We thus focus on the case where the maximum degree~$M$ is subexponential in~$\dman$.
+This setting reflects practical deployments of graph-based indexes, which typically employ small values of~$M$ (e.g., at most~150) to limit both memory consumption and the cost of expanding each node.
+In this case, we establish the lower bound by quantifying the number of expanded nodes.
+Specifically, consider an in-distribution query.
+We think of the search procedure as trying to reach the query's~$k$NN\nobreakdash-hyperball.
+Each node expansion is a trial (i.e., a coin flip) that succeeds if the expanded node has an edge into the query's~$k$NN\nobreakdash-hyperball, and fails otherwise.
+We show that each coin flip succeeds with a probability exponentially small in~$\dman$.
+Consequently, in expectation, the search must expand exponentially many nodes in~$\dman$ before succeeding, i.e., before discovering even one of the query's~$k$ nearest neighbors.
+Our coin-flip argument involves two core steps:
+
+\begin{enumerate}[label=\textbf{Step \arabic*}]
+    \item We show that, with probability at least~$1-\exp(-\Theta(\dman))$, SNG connects a node to exactly its~$M$ nearest neighbors.
+        Henceforth, we refer to the smallest hyperball at a node that contains its~$M$ nearest neighbors as its \emph{$M$NN\nobreakdash-hyperball}.
+
+    \item {\tolerance=1000 \emergencystretch=2em Given some in-distribution query, we show that, with probability at least~$1-\exp(-\Theta(\dman))$,
+        no data point lies in the intersection of a node's~$M$NN\nobreakdash-hyperball and the query's~$k$NN\nobreakdash-hyperball.
+        The hatched region in Figure~\ref{fig:theory-geometry}\nobreakdash-a illustrates such an intersection.
+        We show that the intersection occupies an exponentially small fraction of the node's~$M$NN\nobreakdash-hyperball.
+        Since the data density is approximately uniform within local neighborhoods and~$M$ is subexponential in~$\dman$, the probability that this intersection contains any data points is exponentially \mbox{small in~$\dman$}.\par}
+\end{enumerate}
+
+{\emergencystretch=1.5em
+\Paragraph{Implications for the Dense and Sparse Regimes}
+Before presenting the proof, we characterize what this lower bound implies for the sparse and dense regimes.
+In the sparse regime ($N=\exp(O(\dman))$), the~$\exp(\Theta(\dman))$ lower bound translates into a bound of the form~$N^{\Omega(1)}$.
+In the dense regime ($N=\exp(\omega(\dman))$), the lower bound translates to~$\exp(\Theta(\dman))=N^{\Theta(\dman/\log N)}$.
+This bound is subpolynomial in~$N$ throughout the dense regime and becomes poly-logarithmic in~$N$ when~$N=\exp(\exp(\Theta(\dman)))$.
+ Notably, the lower bound is tight in this regime, since Exhaustive Vamana with~$\alpha>1$ is an example of an index with a matching poly-logarithmic search cost under our model with a doubling dimension of~$O(\dman)$ and bounded spread~\cite{indyk2023worst}.\par}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\columnwidth]{images/theory_geometry.pdf}
+    \Description{Three schematic panels. Panel (a) shows two concentric circles around a query q: the $k$NN\nobreakdash-hyperball of radius r_k and the locally uniform neighborhood of radius r*; a node u outside the $k$NN\nobreakdash-hyperball has a dashed circle of radius rho around it, and its overlap with the $k$NN\nobreakdash-hyperball is hatched. Panel (b) shows two overlapping circles of radii rho_a and rho_b around points a and b at distance l; their shaded intersection lies inside a dashed circle around the midpoint m. Panel (c) shows a circle around a point b that passes through a point a; the lens-shaped lune of a and b is shaded.}
+    \caption{(a)~The hatched region is where an edge of a node~$u$ outside the $k$NN\nobreakdash-hyperball of~$q$ can enter it. (b)~Two hyperballs intersect within the dashed midpoint hyperball (Proposition~\ref{prop:midpoint}). (c)~The lune of~$a$ and~$b$.}
+    \label{fig:theory-geometry}
+\end{figure}
+
+\Paragraph{Formal Local Uniformity Model}
+\looseness=-1
+We now formally define the local uniformity model (LUM).
+We consider a dataset~$S$ of~$N$ points drawn independently from a probability distribution~$\mu$ over $\mathbb{R}^D$.
+We assume that~$\mu$ assigns all its probability mass to a smooth, $\dman$-dimensional embedded manifold in~$\mathbb{R}^D$, which can be viewed as a subset of~$\mathbb{R}^D$ corresponding to the image of a smooth map from~$\mathbb{R}^{\dman}$ into~$\mathbb{R}^D$.
+We denote the probability that a point drawn from~$\mu$ lies within a region~$A$ by~$\mu(A)$.
+We consider distributions and manifolds satisfying the following three properties:
+
+\looseness=-1 \LUMprop{prop:lum-mass}
+There exists a radius~$r^*>0$ such that any hyperball of radius~$r^*$ centered at a point~$x$ on the manifold, denoted by~$B(x,r^*)$, satisfies $\mu(B(x,r^*))\ge\exp(\Theta(\dman))/N$.
+Each such hyperball thus contains at least~$\exp(\Theta(\dman))$ points of~$S$ in expectation.
+
+\looseness=-1 \LUMprop{prop:lum-density}
+Within each hyperball~$B(x,r^*)$ centered at~$x$, the probability density of~$\mu$ with respect to the manifold's volume~\cite{hendriks1990nonparametric,pelletier2005kernel} varies by at most a constant factor~$C\geq1$.
+This property captures the local approximate uniformity of the data distribution mentioned previously.
+ All hyperballs in our analysis satisfy this property, as Property~\ref{prop:lum-mass} ensures that their radii are smaller than~$r^*$ with high probability.
+For simplicity, we focus on the uniform case, where the density is constant within each such hyperball, i.e., $C=1$.
+Our analysis extends to any~$C>1$.
+
+\LUMprop{prop:lum-reach}
+To compute the probability mass~$\mu(A)$ of a region~$A$ with respect to the volume of its intersection with the manifold, we consider manifolds with positive \emph{reach}\footnote{
+    The reach~$\tau$ of a manifold is the largest distance such that every point of~$\mathbb{R}^D$ at distance less than~$\tau$ from the manifold has a unique nearest point on it~\cite{federer1959curvature}.
+}~$\tau$ satisfying \mbox{$r^*/\tau=O(1)$}, i.e., with a sufficiently small constant.
+This assumption limits the manifold's curvature within neighborhoods of radius~$r^*$, as illustrated in Figure~\ref{fig:local-uniformity}\nobreakdash-b.
+This limited curvature ensures that, for any point~$x$ on the manifold and any radius~$r \leq r^*$, the volume of the intersection of the manifold with~$B(x,r)$ differs from that of a~$\dman$-dimensional Euclidean hyperball of radius~$r$ by at most a multiplicative factor of~$\exp(O(\dman))$~\cite{niyogi2008finding,boissonnat2019reach}.
+
+\looseness=-1
+We note that the local uniformity model, as defined above, does not describe the entire sparse regime.
+This is because Properties~\ref{prop:lum-mass} and \ref{prop:lum-reach} require the manifold to be nearly flat in a neighborhood that is large enough to contain many data points.
+Very sparse datasets, i.e., datasets of size~$N=\exp(o(\dman))$, may not satisfy this condition.
+Establishing a lower bound for such datasets therefore requires a different model of the data. Nevertheless, even in this regime, search cost still grows at least polynomially with~$N$ for many uniform distributions, such as that on a sphere.
+
+We now establish our lower bound by following the two-step proof strategy outlined earlier in this section.
+
+\Paragraph{Step~1: Each Node Is Connected to its~$M$ Nearest Neighbors}
+We begin by bounding the probability that a node is connected to all of its~$M$ nearest neighbors.
+
+\begin{lemma}[Connection to~$M$ Nearest Neighbors]
+    \label{lemma:Mnn_probability}
+    \looseness=-1 A node~$u$ is connected to all of its~$M$ nearest neighbors with probability at least~$1-M^2 \cdot \exp(-\Theta(\dman))$.
+    Moreover, in expectation, $u$ is connected to at least $(1-M^2 \cdot \exp(-\Theta(\dman))) \cdot M$ of these nodes when~$M=\exp(o(\dman))$, and to~$\exp(\Omega(\dman))$ of them when~$M=\exp(\Omega(\dman))$.
+\end{lemma}
+
+ The proof shows that SNG is unlikely to prune any of~$u$'s~$M$ nearest neighbors. It does so by exploiting the fact that SNG prunes a candidate neighbor~$v$ of~$u$ only if another candidate neighbor~$w$, closer to~$u$ than~$v$, lies within the \emph{lune} between~$u$ and~$v$, as illustrated in Figure~\ref{fig:graph_constructions}\nobreakdash-a.
+The lune between~$u$ and~$v$ is the intersection of two hyperballs centered at~$u$ and~$v$, each with radius equal to the distance between~$u$ and~$v$, as depicted in Figure~\ref{fig:theory-geometry}\nobreakdash-c.
+To bound the probability of this event, we bound the volume of the lune using the following proposition, which also applies to intersections of hyperballs of arbitrary radii (e.g., Figure~\ref{fig:theory-geometry}\nobreakdash-b):
+
+\begin{proposition}[Hyperball Intersection Volume]
+    \label{prop:midpoint}
+    Let~$a$ and~$b$ be two points at distance~$\ell$ in~$\dman$-dimensional Euclidean space.
+    If two hyperballs centered at~$a$ and~$b$ with radii~$\rho_a$ and~$\rho_b$ intersect, their intersection has volume at most~$\left( (\rho_a^2+\rho_b^2)/2-\ell^2/4 \right)^{\dman/2} \cdot V_{\dman}$, where~$V_{\dman}$ is the volume of the~$\dman$-dimensional unit hyperball.
+\end{proposition}
+
+{\emergencystretch=1em Proposition~\ref{prop:midpoint} implies that the volume of the lune is at most a~$(3/4)^{\dman/2}$ fraction of the volume of the hyperball centered at~$u$.
+Combined with Properties~\ref{prop:lum-density} and~\ref{prop:lum-reach}, this volume bound implies that a candidate neighbor~$w$ lies within the lune with probability at most~$\exp(-\Theta(\dman))$.
+A union bound over all pairs of distinct nodes~$v$ and~$w$ among~$u$'s~$M$ nearest neighbors then yields the claimed probability bound.
+\par}
+
+\Paragraph{Step~2: Probability of a Successful Trial}
+We now consider the hyperball~$B(q,r_k)$ containing the~$k$ nearest neighbors of a query~$q$, where~$k$ is constant and~$r_k$ is the distance from~$q$ to its~$k$\nobreakdash-th nearest neighbor.
+We bound the probability that any of an arbitrary node's~$M$ nearest neighbors is among the~$k$ nearest neighbors of~$q$.
+Recall that a coin flip is successful when the expanded node has an edge into the query's $k$NN\nobreakdash-hyperball.
+
+\begin{lemma}[Intersection with a Query's Nearest Neighbors]
+    \label{lemma:knn_probability}
+    Consider a query~$q$ and a node~$u$.
+    With probability at least~$1-M \cdot \exp(-\Theta(\dman))$, none of~$u$'s~$M$ nearest neighbors lie within~$B(q,r_k)$.
+\end{lemma}
+
+Lemma~\ref{lemma:knn_probability}'s proof proceeds by considering two cases.
+When~$u\notin B(q,r_k)$, we invoke Proposition~\ref{prop:midpoint} to show that the intersection of $u$'s $M$NN\nobreakdash-hyperball with~$B(q,r_k)$ occupies an exponentially small fraction of the volume of the larger of the two hyperballs.
+A union bound over the nearest neighbors that the larger hyperball contains then yields the desired probability bound.
+When~$u\in B(q,r_k)$, we show that the distance between~$u$ and~$q$ is still approximately~$r_k$ with probability at least~$1-\exp(-\Theta(\dman))$.
+This allows us to once again invoke Proposition~\ref{prop:midpoint} and apply a union bound to obtain the desired probability bound.
+Lemma~\ref{lemma:knn_probability} also applies when~$u\in B(q,r_k)$. Thus, even after discovering one of the query's~$k$ nearest neighbors, the search is unlikely to discover another by expanding it.
+
+\Paragraph{Finale: Lower-Bounding the Search Cost}
+We now combine Lemmas~\ref{lemma:Mnn_probability} and~\ref{lemma:knn_probability} to lower-bound the cost of the exploration phase.
+
+\begin{theorem}[Search Cost]
+    \label{thm:exploration_cost_lower_bound}
+    Any possibly randomized search procedure that discovers, with constant probability, at least one data point in the $k$NN\nobreakdash-hyperball~$B(q,r_k)$ of a query~$q$ must make at least~$\exp(\Theta(\dman))$ distance computations in expectation to discover the first such point.
+    When~$M=\exp(o(\dman))$, the same lower bound applies to the expected number of distance computations from one discovery of the query's nearest neighbors to the next, if the next discovery should~\mbox{occur}~with~\mbox{constant probability}.\emergencystretch=2em
+\end{theorem}
+The intuition behind the proof is as follows.
+As discussed earlier in Lemma~\ref{lemma:Mnn_probability}, when~$M=\exp(\Omega(\dman))$, the expected degree of a node is exponential in~$\dman$.
+Thus, in this case, expanding even a single node incurs exponentially many distance computations in expectation, yielding the desired lower bound.
+
+When~$M=\exp(o(\dman))$, we instead lower-bound the number of nodes expanded during search.
+To this end, consider a node~$u$ expanded while some of the query's~$k$ nearest neighbors remain undiscovered.
+We define two events:
+(1)~$\mathcal{E}_1$, that~$u$ has an outgoing edge to one of the query's undiscovered~$k$ nearest neighbors, and
+(2)~$\mathcal{E}_2$, that~$u$ is connected to all of its~$M$ nearest neighbors and hence to no other node.
+Since $\Pr[\mathcal{E}_1] \leq \Pr[\overline{\mathcal{E}_2}]+\Pr[\mathcal{E}_1\cap\mathcal{E}_2]$, it suffices to bound the two terms on the right-hand side.
+Lemma~\ref{lemma:Mnn_probability} bounds the first term by~$M^2 \cdot \exp(-\Theta(\dman))$.
+To bound the second term, we observe that the event~$\mathcal{E}_2$ forces the outgoing edges of~$u$ to lead to its~$M$ nearest neighbors.
+Lemma~\ref{lemma:knn_probability} thus bounds the probability of~$\mathcal{E}_1\cap\mathcal{E}_2$ by~$M \cdot \exp(-\Theta(\dman))$.
+Summing these bounds yields~$\Pr[\mathcal{E}_1]\leq M^2 \cdot \exp(-\Theta(\dman))$.
+Viewing each node expansion as a trial that succeeds upon discovering one of the query's previously undiscovered~$k$ nearest neighbors, the search must therefore expand at least~$\exp(\Theta(\dman))/M^2=\exp(\Theta(\dman))$ nodes in expectation to succeed with constant probability, thereby establishing the \mbox{desired lower bound}.
+
+\emergencystretch=1em The primary technical challenge in our analysis is the dependence of the nodes expanded by the search on the search history, which complicates the application of Lemmas~\ref{lemma:Mnn_probability} and~\ref{lemma:knn_probability}.
+For~$\mathcal{E}_2$, our proof resolves this by extending Lemma~\ref{lemma:Mnn_probability} to hold simultaneously for all nodes with edges to the query's~$k$ nearest neighbors.
+For~$\mathcal{E}_1$, it considers the search on a graph built over a version of the dataset that omits the query's~$k$ nearest neighbors.
+Searching this graph yields a sequence of nodes that does not depend on where the omitted neighbors lie.
+Moreover, the search on the original graph agrees with this sequence until reaching a node with an edge to one of the query's~$k$ nearest neighbors.
+We then use a small modification of Lemma~\ref{lemma:knn_probability} to show that each search step diverges from this sequence only with probability~$\exp(-\Theta(\dman))$.
+A union bound then implies that the first~$\exp(\Theta(\dman))$ steps when searching the original graph agree with this sequence with high probability.
+This yields the desired result since, by definition, the modified graph and its resulting sequence contain none of the query's \mbox{nearest neighbors}.
+
+\Paragraph{Lower Bounds for the Exploration Phase}
+\looseness=-1 \emergencystretch=1em As stated, Theorem~\ref{thm:exploration_cost_lower_bound} establishes a lower bound on the overall search cost.
+We now argue that the same lower bound applies specifically to the exploration phase as well when~$M=\exp(o(\dman))$.
+To see why, we observe that Lemmas~\ref{lemma:Mnn_probability} and~\ref{lemma:knn_probability} imply that, with high probability, none of the outgoing edges of a query's~$k$ nearest neighbors lead to another of these neighbors.
+Thus, once the search expands one of the query's~$k$ nearest neighbors, it cannot further reduce the distance to the query through that node's outgoing edges with high probability.
+At this point, the search must have entered the exploration phase.
+Consequently, the expected number of distance computations incurred between consecutive discoveries of the query's~$k$ nearest neighbors, which Theorem~\ref{thm:exploration_cost_lower_bound} lower-bounds by~$\exp(\Theta(\dman))$, also lower-bounds the cost of the exploration phase.
+More generally, one can show that beam search incurs at least~$\exp(\Theta(\dman))$ distance computations in expectation in the exploration phase alone before discovering even one of the query's~$k$ nearest neighbors.
+
+\Paragraph{Extension to Other Graph-Based Indexes}
+\looseness=-1 Other major graph-based indexes, including HNSW~\cite{HNSW}, Vamana~\cite{DiskANN}, $\tau$\nobreakdash-MG~\cite{tauMG}, and $\alpha$\nobreakdash-CG~\cite{alphaCG}, employ pruning rules that prune no more aggressively than that of SNG, since their pruning regions are contained in SNG's lune.
+Consequently, Lemma~\ref{lemma:Mnn_probability} holds for the exhaustive versions of these indexes with the same bounds.
+Combined with the fact that Lemma~\ref{lemma:knn_probability} holds independently from the graph construction, this implies that Theorem~\ref{thm:exploration_cost_lower_bound} extends to these graphs as well.
+The first-discovery bound of Theorem~\ref{thm:exploration_cost_lower_bound} also holds for graphs incrementally constructed with a beam width of $ef_\mathrm{construction}=\infty$, provided that all existing nodes are reachable from the entry point at every insertion.
+
+\section{Conclusion}
+\looseness=-1 We showed that, at fixed recall, the search cost of graph-based indexes typically grows as a sublinear power law in dataset size, challenging the logarithmic folklore. This growth slows down once the data samples its manifold densely. We attributed both behaviors to the exploration phase, which dominates this cost, and proved corresponding lower bounds under a natural model of real-world data.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{sample}
+
+\end{document}
